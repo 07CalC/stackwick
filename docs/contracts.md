@@ -1,4 +1,18 @@
-# Auth and migration contracts
+# API and migration contracts
+
+## Collection records
+
+| Route | Method | Operation |
+| --- | --- | --- |
+| `/api/collections/:collection/records` | `GET` | List |
+| `/api/collections/:collection/records` | `POST` | Create |
+| `/api/collections/:collection/records/:id` | `GET` | View |
+| `/api/collections/:collection/records/:id` | `PATCH` | Update |
+| `/api/collections/:collection/records/:id` | `DELETE` | Delete |
+
+- Validate create and update bodies against the applied collection catalog. Reject unknown fields and writes to server-managed fields. An omitted field in a `PATCH` retains its current value.
+- Use one catalog-driven response projection wherever an endpoint returns a collection record. Allow explicitly public fields and the built-in `id`, `created_at`, and `updated_at` fields. Credential and session material are never public, including for superusers.
+- Bound list sizes and default to `created_at DESC, id ASC`. The `id` tie-breaker gives a deterministic order when records share a timestamp.
 
 ## Auth and superusers
 
