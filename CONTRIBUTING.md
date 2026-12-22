@@ -1,6 +1,14 @@
 # Contributing to Stackwick
 
-This repository starts with design documents. There is no local run, test, or deploy command until the first Worker slice adds it. That change must document prerequisites, pinned toolchain setup, how to start locally, how to run focused and full checks, and how to identify the Cloudflare account and database being targeted. A human must be able to do all of that without an agent or the optional Stackwick CLI.
+Use Node.js `24.18.0` from `.node-version` and Bun `1.3.14` from `package.json`. See the [local setup and check commands](README.md#run-locally). Wrangler and the other project packages are pinned in the lockfile.
+
+## Manual Cloudflare target
+
+1. Run `bun run wrangler whoami` to identify the signed-in Cloudflare account. For a user with multiple accounts, set `CLOUDFLARE_ACCOUNT_ID` to the intended account in your shell.
+2. Run `bun run wrangler d1 list` under that account and confirm the intended database name and ID. Copy `wrangler.jsonc` to the gitignored `wrangler.local.jsonc`, then set the `DB` binding's `database_name` and `database_id` in the copy.
+3. To deploy to that remote target explicitly, run `bun run wrangler d1 migrations apply DB --remote --config wrangler.local.jsonc` and then `bun run wrangler deploy --config wrangler.local.jsonc`. Check `/ready` on the returned Worker URL.
+
+Cloudflare Workers Builds uses the `deploy` script with the configuration provisioned by the button. The local development, check, and dry-run build commands use local resources.
 
 ## Working on a change
 

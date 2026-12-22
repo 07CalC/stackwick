@@ -1,0 +1,13 @@
+{
+  "name": "stackwick",
+  "main": "src/worker.ts",
+  "compatibility_date": "2026-12-07",
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "stackwick",
+      // The Deploy to Cloudflare flow replaces this placeholder with the provisioned ID.
+      "database_id": "00000000-0000-0000-0000-000000000000"
+    }
+  ]
+}

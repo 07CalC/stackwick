@@ -1,0 +1,14 @@
+{
+  "files": {
+    "includes": [
+      "**",
+      "!node_modules",
+      "!dist",
+      "!.wrangler",
+      "!bun.lock",
+      "!wrangler.local.jsonc"
+    ]
+  },
+  "formatter": { "indentStyle": "space" },
+  "markdown": { "formatter": { "enabled": false } }
+}

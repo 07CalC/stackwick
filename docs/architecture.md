@@ -1,6 +1,6 @@
 # Architecture
 
-Modular monolith. One deployable Worker, feature-first TypeScript modules, thin Hono routes, direct D1 SQL. These are proposed source locations for implementation, not existing code.
+Modular monolith. One deployable Worker, feature-first TypeScript modules, thin Hono routes, direct D1 SQL. The scaffold implements the Worker entry point and a read-only bootstrap check in `src/readiness/`. The remaining feature modules below describe the intended layout.
 
 | Module | Owns | Does not own |
 | --- | --- | --- |
