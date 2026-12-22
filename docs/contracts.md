@@ -1,0 +1,18 @@
+# Auth and migration contracts
+
+## Auth and superusers
+
+- `__admins` is a reserved system auth collection, using the same email/password authentication as ordinary auth collections. A server-resolved session identifies the collection and record; admin status never comes from a caller-supplied field or an email match.
+- Superusers bypass collection API rules, can create more admins, and can inspect and revoke sessions. The system's schemas and invariants are not mutable through generic record updates. Use typed operations for credential, session, and schema changes. No API returns password verifiers or stored session verifiers or accepts caller-assigned session identities.
+- First-admin setup requires an operator-provided secret and an atomic first-admin check. No seeded remote account. Use maintained password-storage implementations and verify chosen secure settings on the intended Workers plan. No password, verifier, or session credential in logs. Session expiry/revocation is enforced server-side; same-origin dashboard cookie writes need CSRF protection.
+- Tests: same email in different auth collections is not the same principal; non-admin cannot act as an admin; admin can add an admin and revoke a session; first-admin bootstrap cannot be raced into multiple initial accounts; revocation makes the next request fail.
+
+## Schema ownership
+
+- `__collections` describes the applied state. `__migrations` is Stackwick's own append-only history with exact canonical migration payloads. Cloudflare bootstrap bookkeeping is separate.
+- A migration file carries a format version, stable ID, parent revision, and typed operations. Validate allowed operations and identifiers, compile deterministic SQL, and bind values. No arbitrary SQL, executable migration files, or direct metadata writes.
+- Runtime flow is explicit **plan → apply → export**. Apply requires an admin and revalidates the expected parent **within** the atomic write. An outdated plan or a repeated ID with different content must not take effect; a retry of identical applied content must not reapply DDL.
+- DDL, catalog updates, and the migration ledger commit or roll back together. A useful revision check must actually abort the write on a mismatch. Verify failure and competing writers on real D1 before calling this safe.
+- Catalog export produces a snapshot or a diff against a known baseline; history export round-trips the original canonical payload. Diverging local and remote histories stop for review rather than overwriting each other. Keep records, credentials, admin accounts, and sessions out of both outputs.
+
+References: [PocketBase collections](https://pocketbase.io/docs/collections/), [PocketBase migrations](https://pocketbase.io/docs/js-migrations/), and [Cloudflare D1 atomic batches](https://developers.cloudflare.com/d1/worker-api/d1-database/#batch).
