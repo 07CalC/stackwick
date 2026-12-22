@@ -14,6 +14,12 @@ Read [v0.1 scope](docs/v0.1.md), [architecture](docs/architecture.md), [contract
 - Keep request parsing and response mapping at the HTTP boundary. Do not pass a Hono context into domain logic. Keep D1 SQL visible and bind values. Resolve identifiers only from validated metadata.
 - Explain non-obvious decisions and invariants, not individual lines. Commit reviewable sources, not vendor code, generated bundles, or compiled output.
 
+## Commit each change
+
+- Commit each coherent, verified change as soon as it is ready for review. Apply this to code and documentation, and keep unrelated work in separate commits.
+- Review the staged diff and stage only files or hunks that belong to the change. Use a short imperative title with an accurate prefix, such as `feat: add a Worker liveness endpoint` or `docs: document local D1 setup`.
+- Report the commit hashes and titles in the handoff. Local commits still require the reviews below before merge.
+
 ## Stop lines
 
 - Never commit credentials, session material, operator account identifiers, or local data. Never target remote D1 by default or use production data in tests.

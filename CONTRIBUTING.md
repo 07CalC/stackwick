@@ -16,6 +16,7 @@ Cloudflare Workers Builds uses the `deploy` script with the configuration provis
 2. Add a behavior test where possible. Capture its expected failure before the change and its pass after the change.
 3. Keep unrelated restructuring out of the diff. Update affected docs and release notes alongside behavior changes.
 4. Include exact check commands and results, deployment or migration impact, and anything not verified. Request independent review for sensitive changes.
+5. Commit each coherent, verified change separately. Review the staged diff and use a short imperative title with a prefix such as `feat:`, `fix:`, `test:`, or `docs:`. Agents follow the same workflow and report the commit hashes in their handoff.
 
 ## Test at the right boundary
 
