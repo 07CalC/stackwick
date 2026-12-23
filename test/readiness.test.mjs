@@ -650,6 +650,33 @@ test("an admin can create a base record using its applied field definitions", as
     assert.equal(updated.private_note, input.private_note);
     assert.equal(Object.hasOwn(updated, "rating"), false);
 
+    await t.test("an admin can view a projected record by ID", async () => {
+      const view = (collection, id, bearer = token) =>
+        list(collection, bearer, `/${encodeURIComponent(id)}`);
+      const note = await view("notes", record.id);
+      assert.equal(note.status, 200);
+      assert.equal(note.headers.get("Cache-Control"), "no-store");
+      assert.deepEqual(await note.json(), updated);
+
+      const adminRecord = adminPage.items[0];
+      const admin = await view("__admins", adminRecord.id);
+      assert.equal(admin.status, 200);
+      assert.deepEqual(await admin.json(), adminRecord);
+
+      const denied = await view("notes", record.id, secret);
+      assert.equal(denied.status, 401);
+      assert.equal(denied.headers.get("WWW-Authenticate"), "Bearer");
+
+      const missing = await view("notes", "missing");
+      assert.equal(missing.status, 404);
+      assert.deepEqual(await missing.json(), { error: "record_not_found" });
+      const unknownCollection = await view("missing", record.id);
+      assert.equal(unknownCollection.status, 404);
+      assert.deepEqual(await unknownCollection.json(), {
+        error: "collection_not_found",
+      });
+    });
+
     const { collection: nextSchema, revision: nextRevision } =
       await readSchema("notes");
     const additions = await patch("notes", {

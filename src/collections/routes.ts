@@ -26,7 +26,7 @@ import {
 } from "../schema/snapshot";
 import { createBaseRecord } from "./base-records";
 import { readCollectionCatalog } from "./catalog";
-import { listCollectionRecords } from "./list-records";
+import { listCollectionRecords, viewCollectionRecord } from "./read-records";
 import { parseRecordPage } from "./record-pagination";
 import { projectCollectionRecord } from "./record-projection";
 
@@ -250,6 +250,30 @@ collectionRoutes.get("/:collection/records", async (context) => {
     return context.json(records);
   } catch {
     return context.json({ error: "list_unavailable" }, 503);
+  }
+});
+
+collectionRoutes.get("/:collection/records/:id", async (context) => {
+  context.header("Cache-Control", "no-store");
+  const token = readBearerToken(context.req.header("Authorization"));
+  try {
+    const { DB: db } = context.env;
+    if (!token || !(await resolveAdminSession(db, token))) {
+      context.header("WWW-Authenticate", "Bearer");
+      return context.json({ error: "unauthorized" }, 401);
+    }
+
+    const result = await viewCollectionRecord(
+      db,
+      context.req.param("collection"),
+      context.req.param("id"),
+    );
+    if (result === "schema_conflict")
+      return context.json({ error: result }, 409);
+    if (typeof result === "string") return context.json({ error: result }, 404);
+    return context.json(result);
+  } catch {
+    return context.json({ error: "view_unavailable" }, 503);
   }
 });
 

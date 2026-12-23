@@ -28,6 +28,10 @@ A collection has a name, a kind, typed field definitions, and managed indexes. T
 
 The response is `{ page, perPage, totalItems, totalPages, items }`. `items` holds the projected records. A page beyond the last page returns an empty `items` array and the collection's totals. An empty collection has zero total pages. A schema save that overlaps the list request can yield `409`. Retry the list against the updated schema.
 
+### View a record
+
+`GET /api/collections/:collection/records/:id` requires a live admin session and currently supports base collections and `__admins`. It returns `200` with the projected record. An unknown collection or record yields `404` with `collection_not_found` or `record_not_found`, respectively. A schema save that overlaps the lookup can yield `409`. Retry the lookup against the updated schema.
+
 ## Auth and superusers
 
 - A server-resolved session identifies an auth collection and a live account record. A session for the reserved system auth collection `__admins` grants superuser authority. Ordinary auth sessions are limited to their own account and session operations in v0.1.
