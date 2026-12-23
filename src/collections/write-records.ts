@@ -3,7 +3,6 @@ import type { CollectionSchemaDatabase } from "../schema/apply-collection";
 import type { FieldDefinition } from "../schema/collection-definition";
 import { currentSchemaRevisionSql } from "../schema/revision";
 import {
-  type AppliedCollection,
   readWritableRecordCollection,
   type WritableRecordCollection,
 } from "./catalog";
@@ -49,20 +48,19 @@ function isUniqueConflict(error: unknown): boolean {
 
 export async function createBaseRecord(
   db: CollectionSchemaDatabase,
-  applied: AppliedCollection,
+  target: WritableRecordCollection,
   input: unknown,
   sessionId: string,
 ): Promise<CreateRecordResult> {
-  const { collection } = applied;
-  if (collection.kind !== "base") return { status: "missing" };
-  const values = parseNewRecordValues(collection.fields, input);
+  if (target.kind !== "base") return { status: "missing" };
+  const values = parseNewRecordValues(target.fields, input);
   if (!values) return { status: "invalid" };
-  return insertCollectionRecord(db, applied, values, sessionId);
+  return insertCollectionRecord(db, target, values, sessionId);
 }
 
 export async function insertCollectionRecord(
   db: CollectionSchemaDatabase,
-  { collection, revision }: AppliedCollection,
+  target: WritableRecordCollection,
   values: readonly StoredRecordValue[],
   sessionId: string,
   identity: readonly [
@@ -70,9 +68,10 @@ export async function insertCollectionRecord(
     value: string,
   ][] = [],
 ): Promise<CreateRecordResult> {
+  const { name: table, fields, catalogFields, revision } = target;
   const columns = [
     ...builtIns,
-    ...collection.fields.map(({ name }) => name),
+    ...fields.map(({ name }) => name),
     ...identity.map(([name]) => name),
   ];
   const now = new Date().toISOString();
@@ -92,12 +91,12 @@ export async function insertCollectionRecord(
   try {
     row = await db
       .prepare(`
-      INSERT INTO "${collection.name}" (${columns.map((name) => `"${name}"`).join(", ")})
+      INSERT INTO "${table}" (${columns.map((name) => `"${name}"`).join(", ")})
       SELECT ${projectedValues.join(", ")}
       FROM (SELECT ? AS input_json)
       WHERE ${currentSchemaRevisionSql} = ?
         AND EXISTS (${liveAdminSessions} AND sessions.id = ?)
-      RETURNING ${returningColumns(collection.fields)}
+      RETURNING ${returningColumns(fields)}
     `)
       .bind(JSON.stringify(stored), revision, sessionId)
       .first<BaseRecord>();
@@ -108,7 +107,7 @@ export async function insertCollectionRecord(
   if (row)
     return {
       status: "created",
-      record: projectCollectionRecord(collection.fields, row),
+      record: projectCollectionRecord(catalogFields, row),
     };
 
   const session = await db

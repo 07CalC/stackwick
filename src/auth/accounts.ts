@@ -1,7 +1,4 @@
-import type {
-  AppliedCollection,
-  WritableRecordCollection,
-} from "../collections/catalog";
+import type { WritableRecordCollection } from "../collections/catalog";
 import {
   projectCollectionRecord,
   type RecordColumns,
@@ -44,17 +41,16 @@ export interface AccountUpdateInput {
 
 export async function createAuthAccount(
   db: CollectionSchemaDatabase,
-  applied: AppliedCollection,
+  target: WritableRecordCollection,
   { credentials, fields }: AccountCreateInput,
   sessionId: string,
 ): Promise<CreateRecordResult> {
-  const { collection } = applied;
-  if (collection.kind !== "auth") return { status: "missing" };
-  const values = parseNewRecordValues(collection.fields, fields);
+  if (target.kind !== "auth") return { status: "missing" };
+  const values = parseNewRecordValues(target.fields, fields);
   if (!values) return { status: "invalid" };
 
   const verifier = await createPasswordVerifier(credentials.password);
-  return insertCollectionRecord(db, applied, values, sessionId, [
+  return insertCollectionRecord(db, target, values, sessionId, [
     ["email", credentials.email],
     ["password_verifier", verifier],
   ]);

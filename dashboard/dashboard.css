@@ -164,10 +164,6 @@ h2 {
 .access-panel :where(.notice) {
   margin-bottom: 16px;
 }
-.access-switch {
-  margin: 14px 0 -8px;
-  width: 100%;
-}
 
 .workspace {
   min-height: 100svh;

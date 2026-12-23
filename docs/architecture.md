@@ -18,7 +18,7 @@ Every collection, whether base, auth, or system, uses one collection API and the
 
 The HTTP boundary validates input, resolves the session, and maps the result to HTTP. Collection operations validate writable fields and send bound values to D1. Future row-constrained rules apply to the database query before pagination.
 
-The shared record create and update routes dispatch auth account handling to the auth module, which owns email normalization, password verification, and private credential storage. For `__admins`, the write checks for a live admin session, or atomically checks that the collection is empty when the caller presents the Worker setup secret. The applied catalog supplies the same response projection for account records and application records.
+The shared record create and update routes dispatch auth account handling to the auth module, which owns email normalization, password verification, and private credential storage. Every collection, including `__admins`, uses the same live-admin-session check and record write path. The applied catalog supplies the same response projection for account records and application records.
 
 Record listing and lookup use one read path for all collection kinds. After authorization, the catalog supplies the table and the fields eligible for the response. The query selects those fields and the built-in record columns.
 

@@ -8,12 +8,7 @@ import {
   readCollectionIdentity,
   updateAuthAccount,
 } from "../auth/accounts";
-import {
-  type AdminCreateInput,
-  createAdmin,
-  matchesSetupSecret,
-  resolveAdminSession,
-} from "../auth/admins";
+import { resolveAdminSession } from "../auth/admins";
 import {
   loginCollectionAccount,
   logoutCollectionSession,
@@ -33,14 +28,9 @@ import {
   createSchemaSnapshot,
   parseCollectionSnapshotImport,
 } from "../schema/snapshot";
-import {
-  readApplicationCollection,
-  readCollectionCatalog,
-  readWritableRecordCollection,
-} from "./catalog";
+import { readCollectionCatalog, readWritableRecordCollection } from "./catalog";
 import { listCollectionRecords, viewCollectionRecord } from "./read-records";
 import { parseRecordPage } from "./record-pagination";
-import { projectCollectionRecord } from "./record-projection";
 import {
   type CreateRecordResult,
   createBaseRecord,
@@ -50,7 +40,6 @@ import {
 
 export type CollectionBindings = {
   DB: CollectionSchemaDatabase;
-  STACKWICK_SETUP_SECRET?: string;
 };
 
 function readBearerToken(
@@ -107,25 +96,6 @@ function parseCredentials(
   const password = parsePassword(body.password);
   if (typeof password !== "string") return password;
   return { email, password };
-}
-
-function parseAdminCreateInput(
-  body: unknown,
-): AdminCreateInput | CredentialInputError {
-  if (!hasOnlyKeys(body, ["name", "email", "password"])) {
-    return {
-      field: "body",
-      message: "Send name, email, and password in a JSON object.",
-    };
-  }
-  const { name, ...loginFields } = body;
-  const trimmedName = typeof name === "string" ? name.trim() : "";
-  if (!trimmedName)
-    return { field: "name", message: "Enter a non-blank name." };
-  const credentials = parseCredentials(loginFields);
-  return "field" in credentials
-    ? credentials
-    : { ...credentials, name: trimmedName };
 }
 
 function parseAccountCreateInput(body: unknown): AccountCreateInput | null {
@@ -275,6 +245,8 @@ collectionRoutes.patch(
 
       const name = context.req.param("collection");
       const catalog = await readCollectionCatalog(context.env.DB, name);
+      if (catalog.collections[0]?.isSystem)
+        return context.json({ error: "invalid_collection" }, 400);
       const desired = parseCollectionUpdate(
         name,
         await context.req.json().catch(() => null),
@@ -452,68 +424,43 @@ collectionRoutes.post(
   bodyLimit({ maxSize: 8192 }),
   async (context) => {
     context.header("Cache-Control", "no-store");
-    const collection = context.req.param("collection");
-    const { DB: db, STACKWICK_SETUP_SECRET: secret } = context.env;
+    const { DB: db } = context.env;
     const token = readBearerToken(context.req.header("Authorization"));
-
     try {
       const session = token ? await resolveAdminSession(db, token) : null;
-      const isSetup =
-        collection === "__admins" &&
-        !!token &&
-        !!secret &&
-        matchesSetupSecret(token, secret);
-      if (session && collection !== "__admins") {
-        const applied = await readApplicationCollection(db, collection);
-        if (!applied)
-          return context.json({ error: "collection_not_found" }, 404);
-
-        const body: unknown = await context.req.json().catch(() => null);
-        let result: CreateRecordResult;
-        if (applied.collection.kind === "auth") {
-          const input = parseAccountCreateInput(body);
-          if (!input)
-            return context.json({ error: "invalid_credentials" }, 400);
-          result = await createAuthAccount(db, applied, input, session.id);
-        } else {
-          result = await createBaseRecord(db, applied, body, session.id);
-        }
-        switch (result.status) {
-          case "created":
-            return context.json(result.record, 201);
-          case "missing":
-            return context.json({ error: "collection_not_found" }, 404);
-          case "invalid":
-            return context.json({ error: "invalid_record" }, 400);
-          case "conflict":
-            return context.json({ error: "create_conflict" }, 409);
-          case "unauthorized":
-            context.header("WWW-Authenticate", "Bearer");
-            return context.json({ error: "unauthorized" }, 401);
-        }
-      }
-      if (!session && !isSetup) {
+      if (!session) {
         context.header("WWW-Authenticate", "Bearer");
         return context.json({ error: "unauthorized" }, 401);
       }
 
-      const input = parseAdminCreateInput(
-        await context.req.json().catch(() => null),
-      );
-      if ("field" in input)
-        return context.json({ error: "invalid_credentials", ...input }, 400);
-
-      const created = await createAdmin(
+      const target = await readWritableRecordCollection(
         db,
-        input,
-        session ? { sessionId: session.id } : { setup: true },
+        context.req.param("collection"),
       );
-      if (!created) return context.json({ error: "create_conflict" }, 409);
-      const { fields, ...record } = created;
-      return context.json(
-        projectCollectionRecord(JSON.parse(fields), record),
-        201,
-      );
+      if (!target) return context.json({ error: "collection_not_found" }, 404);
+
+      const body: unknown = await context.req.json().catch(() => null);
+      let result: CreateRecordResult;
+      if (target.kind === "auth") {
+        const input = parseAccountCreateInput(body);
+        if (!input) return context.json({ error: "invalid_credentials" }, 400);
+        result = await createAuthAccount(db, target, input, session.id);
+      } else {
+        result = await createBaseRecord(db, target, body, session.id);
+      }
+      switch (result.status) {
+        case "created":
+          return context.json(result.record, 201);
+        case "missing":
+          return context.json({ error: "collection_not_found" }, 404);
+        case "invalid":
+          return context.json({ error: "invalid_record" }, 400);
+        case "conflict":
+          return context.json({ error: "create_conflict" }, 409);
+        case "unauthorized":
+          context.header("WWW-Authenticate", "Bearer");
+          return context.json({ error: "unauthorized" }, 401);
+      }
     } catch {
       return context.json({ error: "create_unavailable" }, 503);
     }

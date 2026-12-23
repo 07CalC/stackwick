@@ -9,7 +9,7 @@ The v0.1 design puts a collection API and a same-origin operator dashboard behin
 ## v0.1 features
 
 - **Collections.** Base collections store application data. Auth collections store accounts and support email/password login, `me`, and server-side logout. Every collection has a typed schema and, including the system `__admins` collection, is addressed through the same collection API for list, view, create, update, and delete.
-- **Administration.** Accounts in the system auth collection `__admins` have superuser access. Admins manage collection records, create accounts and other admins, and inspect and revoke sessions. Admin records use the same collection record routes as any other collection, with setup and superuser invariants applied by the Worker. The dashboard uses the same API as other clients.
+- **Administration.** Accounts in the system auth collection `__admins` have superuser access. Admins manage collection records, create accounts and other admins, and inspect and revoke sessions. Admin records use the same collection record routes and live-admin-session requirement as any other collection, with superuser invariants applied by the Worker. The dashboard uses the same API as other clients.
 - **Schema changes.** Admins can create collections, add nullable fields, and add indexes through the dashboard’s interactive schema view. Saving validates and applies the changes in one request. A JSON snapshot of the collection catalog can be exported and applied to another instance.
 
 ## Run locally
@@ -26,7 +26,7 @@ bun run dev
 
 ## Operator dashboard
 
-Open [the local dashboard](http://localhost:8787/_/) after starting the Worker. A deployed instance serves the dashboard at `/_/` on its own origin. Use **Set up the first admin** after configuring the setup secret, or sign in with an existing admin account. The browser holds the bearer session in memory, so a full reload requires sign-in again.
+Open [the local dashboard](http://localhost:8787/_/) after starting the Worker. A deployed instance serves the dashboard at `/_/` on its own origin. Sign in with an existing admin account. The browser holds the bearer session in memory, so a full reload requires sign-in again.
 
 The dashboard supports browsing and creating records, creating base and auth collections, editing collection fields and indexes, and importing and exporting schema snapshots. System collection schemas remain read-only.
 
@@ -38,13 +38,11 @@ The React and TypeScript SPA lives in `dashboard/`. Vite builds its browser asse
 
 The button targets the backend repository and is pending a clean-account smoke test. In the Cloudflare setup screen, verify the selected account and D1 database before authorizing the build. For manual deployment, see [Contributing](/CONTRIBUTING.md#manual-cloudflare-target).
 
-## Create the first admin
+## Admin accounts
 
-After D1 is ready, set a random, URL-safe `STACKWICK_SETUP_SECRET` in the gitignored `.dev.vars` file for local development and restart the Worker. On a deployed Worker, configure it as a Worker secret.
+Admin records use the same `/api/collections/__admins/records` routes and live-admin-session requirement as every other collection. There is no collection-specific signup path; the rule for creating the first admin is deferred until collection rules exist. Migrations do not seed an admin account.
 
-Send `POST /api/collections/__admins/records` with `Authorization: Bearer <setup-secret>` and a JSON body containing `name`, `email`, and `password`. Use a non-blank name, an email address with a dotted domain, and a password with at least 15 characters and at most 1,024 UTF-8 bytes. A `400` response with `invalid_credentials` identifies the invalid field. A successful request returns `201` with the new admin's ID, name, and timestamps. Once an admin exists, a valid creation request using the setup secret returns `409`. Remove the setup secret after creation.
-
-To create another admin, sign in at `POST /api/collections/__admins/auth-with-password` with your admin email and password. Use the returned session token as the bearer token on the same record creation endpoint, with the new admin's name, email, and password in the body. Admin records are listed, viewed, updated, and deleted through the same `/api/collections/__admins/records` routes as any other collection.
+Sign in at `POST /api/collections/__admins/auth-with-password` with an admin email and password. Use the returned session token as the bearer token to create another admin at `POST /api/collections/__admins/records` with `name`, `email`, and `password` in the body. Admin records are listed, viewed, updated, and deleted through the same `/api/collections/__admins/records` routes as any other collection.
 
 To read the signed-in admin's record, including their name, send `GET /api/collections/__admins/auth/me` with the current bearer token.
 

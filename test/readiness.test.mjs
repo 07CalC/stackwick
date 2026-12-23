@@ -1,15 +1,40 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { createHash, randomBytes, scryptSync } from "node:crypto";
+import { createHash, randomBytes, randomUUID, scryptSync } from "node:crypto";
 import { copyFile, mkdir, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { promisify } from "node:util";
 import { unstable_startWorker } from "wrangler";
-import { verifyPassword } from "../src/auth/password.ts";
+import {
+  createPasswordVerifier,
+  verifyPassword,
+} from "../src/auth/password.ts";
 
 const run = promisify(execFile);
+
+async function seedAdmin(persist, { email, password, name }) {
+  const id = randomUUID();
+  const now = new Date().toISOString();
+  const verifier = await createPasswordVerifier(password);
+  const sqlString = (value) => `'${value.replaceAll("'", "''")}'`;
+  await run("wrangler", [
+    "d1",
+    "execute",
+    "DB",
+    "--local",
+    "--persist-to",
+    persist,
+    "--json",
+    "--command",
+    `INSERT INTO __admins
+      (id, created_at, updated_at, email, password_verifier, name)
+     VALUES (${sqlString(id)}, ${sqlString(now)}, ${sqlString(now)},
+       ${sqlString(email)}, ${sqlString(verifier)}, ${sqlString(name)})`,
+  ]);
+  return { id, created_at: now, updated_at: now, email, name };
+}
 
 function startLocalWorker(persist = false, bindings = {}) {
   return unstable_startWorker({
@@ -77,101 +102,102 @@ test("the Worker serves the dashboard SPA and its same-origin assets at /_/", as
   }
 });
 
-test("collection record creation requires first-admin setup or a live admin session", async (t) => {
-  const persist = await mkdtemp(join(tmpdir(), "stackwick-setup-"));
+test("collection record creation requires a live admin session for every collection", async (t) => {
+  const persist = await mkdtemp(join(tmpdir(), "stackwick-create-"));
   t.after(() => rm(persist, { recursive: true, force: true }));
   await applyLocalMigrations(persist);
 
-  const secret = randomBytes(32).toString("base64url");
-  const password = randomBytes(24).toString("base64url");
-  const worker = await startLocalWorker(persist, {
-    STACKWICK_SETUP_SECRET: { type: "secret_text", value: secret },
-  });
+  const seededPassword = randomBytes(24).toString("base64url");
+  const addedPassword = randomBytes(24).toString("base64url");
+  const seeded = {
+    email: "seeded@example.test",
+    password: seededPassword,
+    name: "Seeded Admin",
+  };
+  await seedAdmin(persist, seeded);
+  const worker = await startLocalWorker(persist);
   try {
     const origin = await worker.url;
     const admins = "/api/collections/__admins";
-    const post = (path, email, token, submittedPassword = password) =>
+    const post = (path, body, token) =>
       worker.fetch(new URL(path, origin), {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
           ...(token ? { Authorization: `Bearer ${token}` } : {}),
         },
-        body: JSON.stringify({
-          email,
-          password: submittedPassword,
-          ...(path.endsWith("/records") ? { name: "Example Admin" } : {}),
-        }),
+        body: JSON.stringify(body),
       });
-    const create = (email, token) => post(`${admins}/records`, email, token);
+    const create = (body, token) => post(`${admins}/records`, body, token);
+    const added = {
+      email: "added@example.test",
+      password: addedPassword,
+      name: "Added Admin",
+    };
 
-    assert.equal(
-      (await create("denied@example.test", "incorrect")).status,
-      401,
-    );
+    for (const token of [undefined, "incorrect"]) {
+      const denied = await create(added, token);
+      assert.equal(denied.status, 401);
+      assert.equal(denied.headers.get("WWW-Authenticate"), "Bearer");
+    }
     assert.equal(
       (
         await post(
           "/api/collections/notes/records",
-          "denied@example.test",
-          secret,
+          { title: "Denied" },
+          "incorrect",
         )
       ).status,
       401,
     );
-    const responses = await Promise.all([
-      create("first@example.test", secret),
-      create("second@example.test", secret),
-    ]);
-    assert.deepEqual(
-      responses.map((response) => response.status).sort(),
-      [201, 409],
-    );
-    const created = responses.find((response) => response.status === 201);
-    const firstAdmin = await created.json();
-    assert.deepEqual(Object.keys(firstAdmin).sort(), [
-      "created_at",
-      "id",
-      "name",
-      "updated_at",
-    ]);
-    assert.equal(firstAdmin.name, "Example Admin");
-    assert.match(firstAdmin.id, /^[a-f0-9-]{36}$/);
-    assert.equal(firstAdmin.created_at, firstAdmin.updated_at);
 
-    assert.equal((await create("retry@example.test", secret)).status, 409);
-    assert.equal(
-      (await post("/api/setup/admin", "old@example.test", secret)).status,
-      404,
-    );
-    const firstEmail =
-      responses[0].status === 201
-        ? "first@example.test"
-        : "second@example.test";
-    const loginPath = `${admins}/auth-with-password`;
-    assert.equal((await post(`${admins}/auth/login`, firstEmail)).status, 404);
-    const wrongPassword = randomBytes(24).toString("base64url");
-    assert.equal(
-      (await post(loginPath, firstEmail, undefined, wrongPassword)).status,
-      401,
-    );
-    const login = await post(loginPath, firstEmail);
+    const login = await post(`${admins}/auth-with-password`, {
+      email: seeded.email,
+      password: seeded.password,
+    });
     assert.equal(login.status, 200);
     const { token, expiresAt } = await login.json();
     assert.equal(typeof token, "string");
     assert.ok(expiresAt > Math.floor(Date.now() / 1000));
-    const second = await create("added@example.test", token);
-    assert.equal(second.status, 201);
-    const secondAdmin = await second.json();
-    assert.deepEqual(Object.keys(secondAdmin).sort(), [
+
+    const created = await create(added, token);
+    assert.equal(created.status, 201);
+    const addedAdmin = await created.json();
+    assert.deepEqual(Object.keys(addedAdmin).sort(), [
       "created_at",
       "id",
       "name",
       "updated_at",
     ]);
-    assert.equal(secondAdmin.name, "Example Admin");
-    assert.match(secondAdmin.id, /^[a-f0-9-]{36}$/);
-    assert.notEqual(secondAdmin.id, firstAdmin.id);
+    assert.equal(addedAdmin.name, "Added Admin");
+    assert.match(addedAdmin.id, /^[a-f0-9-]{36}$/);
+    assert.equal(addedAdmin.created_at, addedAdmin.updated_at);
+
+    const missingName = await create(
+      { email: "missing@example.test", password: added.password },
+      token,
+    );
+    assert.equal(missingName.status, 400);
+    assert.deepEqual(await missingName.json(), { error: "invalid_record" });
+
+    const invalidCredentials = await create(
+      { ...added, email: "not-an-email" },
+      token,
+    );
+    assert.equal(invalidCredentials.status, 400);
+    assert.deepEqual(await invalidCredentials.json(), {
+      error: "invalid_credentials",
+    });
+
+    const conflict = await create({ ...added, name: "Duplicate Admin" }, token);
+    assert.equal(conflict.status, 409);
+    assert.deepEqual(await conflict.json(), { error: "create_conflict" });
+
+    const addedLogin = await post(`${admins}/auth-with-password`, {
+      email: added.email,
+      password: added.password,
+    });
+    assert.equal(addedLogin.status, 200);
   } finally {
     await worker.dispose();
   }
@@ -184,33 +210,35 @@ test("collection record creation requires first-admin setup or a live admin sess
     persist,
     "--json",
     "--command",
-    "SELECT id, email, password_verifier FROM __admins",
+    "SELECT id, email, name, password_verifier FROM __admins ORDER BY email",
   ]);
   const rows = JSON.parse(stdout)[0].results;
   assert.equal(rows.length, 2);
-  assert.equal(
-    rows.filter((row) => row.email === "added@example.test").length,
-    1,
+  assert.deepEqual(
+    rows.map(({ email, name }) => ({ email, name })),
+    [
+      { email: "added@example.test", name: "Added Admin" },
+      { email: "seeded@example.test", name: "Seeded Admin" },
+    ],
   );
-  const {
-    id,
-    email,
-    password_verifier: verifier,
-  } = rows.find((row) => row.email !== "added@example.test");
-  assert.match(id, /^[a-f0-9-]{36}$/);
-  assert.ok(["first@example.test", "second@example.test"].includes(email));
-  const [format, salt, hash] = verifier.split("$");
-  assert.equal(format, "scrypt-v1");
-  assert.equal(Buffer.from(salt, "base64url").length, 16);
-  assert.ok(
-    scryptSync(password, Buffer.from(salt, "base64url"), 32, {
-      N: 32768,
-      r: 8,
-      p: 3,
-      maxmem: 64 * 1024 * 1024,
-    }).toString("base64url") === hash,
-    "the stored verifier matches the submitted password",
-  );
+  for (const [row, password] of [
+    [rows[0], addedPassword],
+    [rows[1], seeded.password],
+  ]) {
+    assert.match(row.id, /^[a-f0-9-]{36}$/);
+    const [format, salt, hash] = row.password_verifier.split("$");
+    assert.equal(format, "scrypt-v1");
+    assert.equal(Buffer.from(salt, "base64url").length, 16);
+    assert.ok(
+      scryptSync(password, Buffer.from(salt, "base64url"), 32, {
+        N: 32768,
+        r: 8,
+        p: 3,
+        maxmem: 64 * 1024 * 1024,
+      }).toString("base64url") === hash,
+      "the stored verifier matches the submitted password",
+    );
+  }
 });
 
 test("admin me returns the session's public record and respects logout", async (t) => {
@@ -218,12 +246,11 @@ test("admin me returns the session's public record and respects logout", async (
   t.after(() => rm(persist, { recursive: true, force: true }));
   await applyLocalMigrations(persist);
 
-  const secret = randomBytes(32).toString("base64url");
+  const invalidToken = randomBytes(32).toString("base64url");
   const password = randomBytes(24).toString("base64url");
   const credentials = { email: "first@example.test", password };
-  const worker = await startLocalWorker(persist, {
-    STACKWICK_SETUP_SECRET: { type: "secret_text", value: secret },
-  });
+  await seedAdmin(persist, { ...credentials, name: "First Admin" });
+  const worker = await startLocalWorker(persist);
   t.after(() => worker.dispose());
   const origin = await worker.url;
   const post = (path, token, body) =>
@@ -235,47 +262,6 @@ test("admin me returns the session's public record and respects logout", async (
       },
       body: body ? JSON.stringify(body) : undefined,
     });
-  await t.test(
-    "first-admin setup identifies invalid input without echoing credentials",
-    async () => {
-      for (const [input, field, message] of [
-        [{ ...credentials }, "name", /non-blank name/],
-        [{ ...credentials, name: "   " }, "name", /non-blank name/],
-        [
-          { ...credentials, name: "First Admin", email: "admin@localhost" },
-          "email",
-          /email address with a domain/,
-        ],
-        [
-          { ...credentials, name: "First Admin", password: "é".repeat(14) },
-          "password",
-          /at least 15 characters/,
-        ],
-        [
-          { ...credentials, name: "First Admin", password: "🙂".repeat(257) },
-          "password",
-          /at most 1,024 UTF-8 bytes/,
-        ],
-      ]) {
-        const response = await post("records", secret, input);
-        assert.equal(response.status, 400);
-        const result = await response.json();
-        assert.deepEqual(Object.keys(result).sort(), [
-          "error",
-          "field",
-          "message",
-        ]);
-        assert.equal(result.error, "invalid_credentials");
-        assert.equal(result.field, field);
-        assert.match(result.message, message);
-      }
-    },
-  );
-  assert.equal(
-    (await post("records", secret, { ...credentials, name: "  First Admin  " }))
-      .status,
-    201,
-  );
 
   const firstLogin = await post("auth-with-password", undefined, credentials);
   const secondLogin = await post("auth-with-password", undefined, credentials);
@@ -288,7 +274,7 @@ test("admin me returns the session's public record and respects logout", async (
     worker.fetch(new URL("/api/collections/__admins/auth/me", origin), {
       headers: { Authorization: `Bearer ${token}` },
     });
-  assert.equal((await me(secret)).status, 401);
+  assert.equal((await me(invalidToken)).status, 401);
   const profile = await me(first.token);
   assert.equal(profile.status, 200);
   assert.equal(profile.headers.get("Cache-Control"), "no-store");
@@ -305,7 +291,7 @@ test("admin me returns the session's public record and respects logout", async (
   assert.equal(record.created_at, record.updated_at);
   assert.deepEqual(await (await me(second.token)).json(), record);
 
-  assert.equal((await post("auth/logout", secret)).status, 401);
+  assert.equal((await post("auth/logout", invalidToken)).status, 401);
   const logout = await post("auth/logout", first.token);
   assert.equal(logout.status, 204);
   assert.equal(await logout.text(), "");
@@ -315,7 +301,7 @@ test("admin me returns the session's public record and respects logout", async (
 
   const newAdmin = { email: "second@example.test", password };
   assert.equal((await post("records", first.token, newAdmin)).status, 401);
-  for (const fields of [{}, { name: null }, { name: "   " }]) {
+  for (const fields of [{}, { name: null }, { name: 7 }]) {
     assert.equal(
       (await post("records", second.token, { ...newAdmin, ...fields })).status,
       400,
@@ -339,15 +325,14 @@ test("an admin can create a collection with one atomic schema save", async (t) =
   t.after(() => rm(persist, { recursive: true, force: true }));
   await applyLocalMigrations(persist);
 
-  const secret = randomBytes(32).toString("base64url");
+  const invalidToken = randomBytes(32).toString("base64url");
   const credentials = {
     email: "schema@example.test",
     password: randomBytes(24).toString("base64url"),
   };
+  await seedAdmin(persist, { ...credentials, name: "Schema Admin" });
   let competingRevision;
-  const worker = await startLocalWorker(persist, {
-    STACKWICK_SETUP_SECRET: { type: "secret_text", value: secret },
-  });
+  const worker = await startLocalWorker(persist);
   try {
     const origin = await worker.url;
     const post = (path, body, token) =>
@@ -359,12 +344,6 @@ test("an admin can create a collection with one atomic schema save", async (t) =
         },
         body: JSON.stringify(body),
       });
-    const creation = await post(
-      "/api/collections/__admins/records",
-      { ...credentials, name: "Schema Admin" },
-      secret,
-    );
-    assert.equal(creation.status, 201);
     const login = await post(
       "/api/collections/__admins/auth-with-password",
       credentials,
@@ -401,8 +380,8 @@ test("an admin can create a collection with one atomic schema save", async (t) =
       collection: adminSchema,
     });
     assert.equal((await get(`${path}/missing`)).status, 404);
-    assert.equal((await get(path, secret)).status, 401);
-    assert.equal((await get(`${path}/__admins`, secret)).status, 401);
+    assert.equal((await get(path, invalidToken)).status, 401);
+    assert.equal((await get(`${path}/__admins`, invalidToken)).status, 401);
 
     const collection = {
       id: "create-notes",
@@ -442,7 +421,7 @@ test("an admin can create a collection with one atomic schema save", async (t) =
       ).status,
       409,
     );
-    assert.equal((await post(path, collection, secret)).status, 401);
+    assert.equal((await post(path, collection, invalidToken)).status, 401);
     assert.equal(
       (await post(path, { ...collection, id: "stale", name: "stale" }, token))
         .status,
@@ -527,14 +506,13 @@ test("an admin can create a base record using its applied field definitions", as
   t.after(() => rm(persist, { recursive: true, force: true }));
   await applyLocalMigrations(persist);
 
-  const secret = randomBytes(32).toString("base64url");
+  const invalidToken = randomBytes(32).toString("base64url");
   const credentials = {
     email: "records@example.test",
     password: randomBytes(24).toString("base64url"),
   };
-  const worker = await startLocalWorker(persist, {
-    STACKWICK_SETUP_SECRET: { type: "secret_text", value: secret },
-  });
+  await seedAdmin(persist, { ...credentials, name: "Records Admin" });
+  const worker = await startLocalWorker(persist);
   try {
     const origin = await worker.url;
     const post = (path, body, bearer) =>
@@ -546,19 +524,6 @@ test("an admin can create a base record using its applied field definitions", as
         },
         body: JSON.stringify(body),
       });
-    assert.equal(
-      (
-        await post(
-          "/api/collections/__admins/records",
-          {
-            ...credentials,
-            name: "Records Admin",
-          },
-          secret,
-        )
-      ).status,
-      201,
-    );
     const login = await post(
       "/api/collections/__admins/auth-with-password",
       credentials,
@@ -601,7 +566,7 @@ test("an admin can create a base record using its applied field definitions", as
     };
     const create = (body, bearer = token) =>
       post("/api/collections/notes/records", body, bearer);
-    assert.equal((await create(input, secret)).status, 401);
+    assert.equal((await create(input, invalidToken)).status, 401);
     const created = await create(input);
     assert.equal(created.status, 201);
     const record = await created.json();
@@ -644,7 +609,7 @@ test("an admin can create a base record using its applied field definitions", as
       totalPages: 1,
       items: [record],
     });
-    assert.equal((await list("notes", secret)).status, 401);
+    assert.equal((await list("notes", invalidToken)).status, 401);
     const admins = await list("__admins");
     assert.equal(admins.status, 200);
     const adminPage = await admins.json();
@@ -681,20 +646,22 @@ test("an admin can create a base record using its applied field definitions", as
       adminSchema.fields.find(({ name }) => name === "email").hidden,
       true,
     );
-    assert.equal(
-      (
-        await patch("__admins", {
-          id: "change-system-visibility",
-          parentRevision: revision,
-          fields: adminSchema.fields.map((field) =>
-            field.name === "email" ? { ...field, hidden: false } : field,
-          ),
-          indexes: adminSchema.indexes,
-        })
-      ).status,
-      400,
-    );
-    assert.deepEqual((await readSchema("__admins")).collection, adminSchema);
+    const systemSave = await patch("__admins", {
+      id: "change-system-visibility",
+      parentRevision: revision,
+      fields: adminSchema.fields.map((field) =>
+        field.name === "email" ? { ...field, hidden: false } : field,
+      ),
+      indexes: adminSchema.indexes,
+    });
+    assert.equal(systemSave.status, 400);
+    assert.deepEqual(await systemSave.json(), {
+      error: "invalid_collection",
+    });
+    assert.deepEqual(await readSchema("__admins"), {
+      revision,
+      collection: adminSchema,
+    });
 
     const changed = await patch("notes", {
       id: "change-visibility",
@@ -729,7 +696,7 @@ test("an admin can create a base record using its applied field definitions", as
       assert.equal(admin.status, 200);
       assert.deepEqual(await admin.json(), adminRecord);
 
-      const denied = await view("notes", record.id, secret);
+      const denied = await view("notes", record.id, invalidToken);
       assert.equal(denied.status, 401);
       assert.equal(denied.headers.get("WWW-Authenticate"), "Bearer");
 
@@ -782,7 +749,7 @@ test("an admin can create a base record using its applied field definitions", as
         updated_at: changedRecord.updated_at,
       });
 
-      const denied = await update({ done: false }, { bearer: secret });
+      const denied = await update({ done: false }, { bearer: invalidToken });
       assert.equal(denied.status, 401);
       for (const invalid of [
         {},
@@ -830,7 +797,7 @@ test("an admin can create a base record using its applied field definitions", as
       assert.deepEqual(await repeated.json(), { error: "record_not_found" });
       assert.equal((await list("notes", token, `/${id}`)).status, 404);
 
-      const denied = await remove("notes", record.id, secret);
+      const denied = await remove("notes", record.id, invalidToken);
       assert.equal(denied.status, 401);
       assert.equal(denied.headers.get("WWW-Authenticate"), "Bearer");
       const adminId = adminPage.items[0].id;
@@ -883,13 +850,12 @@ test("an admin can provision accounts in ordinary auth collections", async (t) =
   t.after(() => rm(persist, { recursive: true, force: true }));
   await applyLocalMigrations(persist);
 
-  const secret = randomBytes(32).toString("base64url");
+  const invalidToken = randomBytes(32).toString("base64url");
   const password = ` ${randomBytes(24).toString("base64url")} `;
   const credentials = { email: "provisioner@example.test", password };
   const expectedSessions = [];
-  const worker = await startLocalWorker(persist, {
-    STACKWICK_SETUP_SECRET: { type: "secret_text", value: secret },
-  });
+  await seedAdmin(persist, { ...credentials, name: "Provisioner" });
+  const worker = await startLocalWorker(persist);
   try {
     const origin = await worker.url;
     const post = (path, body, bearer) =>
@@ -901,12 +867,6 @@ test("an admin can provision accounts in ordinary auth collections", async (t) =
         },
         body: JSON.stringify(body),
       });
-    const setup = await post(
-      "/__admins/records",
-      { ...credentials, name: "Provisioner" },
-      secret,
-    );
-    assert.equal(setup.status, 201);
     const login = await post("/__admins/auth-with-password", credentials);
     assert.equal(login.status, 200);
     const { token } = await login.json();
@@ -969,7 +929,10 @@ test("an admin can provision accounts in ordinary auth collections", async (t) =
     const partner = await partnerResponse.json();
     assert.notEqual(partner.id, member.id);
 
-    assert.equal((await post("/members/records", input, secret)).status, 401);
+    assert.equal(
+      (await post("/members/records", input, invalidToken)).status,
+      401,
+    );
     for (const invalid of [
       { ...input, password: "short" },
       { ...input, active: null },
@@ -1112,7 +1075,7 @@ test("an admin can provision accounts in ordinary auth collections", async (t) =
         for (const bearer of [
           undefined,
           token,
-          secret,
+          invalidToken,
           accountTokens.get("partners"),
         ]) {
           const denied = await me("members", bearer);
@@ -1246,11 +1209,12 @@ test("a schema save adds fields and indexes without changing existing records", 
   t.after(() => rm(persist, { recursive: true, force: true }));
   await applyLocalMigrations(persist);
 
-  const secret = randomBytes(32).toString("base64url");
+  const invalidToken = randomBytes(32).toString("base64url");
   const credentials = {
     email: "schema-editor@example.test",
     password: randomBytes(24).toString("base64url"),
   };
+  await seedAdmin(persist, { ...credentials, name: "Schema Editor" });
   const title = { name: "title", type: "text", required: true, hidden: false };
   const oldIndex = { name: "idx_notes_created", fields: ["created_at"] };
   const memberName = {
@@ -1274,28 +1238,11 @@ test("a schema save adds fields and indexes without changing existing records", 
       body: JSON.stringify(body),
     });
 
-  const setupWorker = await startLocalWorker(persist, {
-    STACKWICK_SETUP_SECRET: { type: "secret_text", value: secret },
-  });
+  const adminWorker = await startLocalWorker(persist);
   let token;
   try {
-    assert.equal(
-      (
-        await send(
-          setupWorker,
-          "POST",
-          "/api/collections/__admins/records",
-          {
-            ...credentials,
-            name: "Schema Editor",
-          },
-          secret,
-        )
-      ).status,
-      201,
-    );
     const login = await send(
-      setupWorker,
+      adminWorker,
       "POST",
       "/api/collections/__admins/auth-with-password",
       credentials,
@@ -1303,7 +1250,7 @@ test("a schema save adds fields and indexes without changing existing records", 
     assert.equal(login.status, 200);
     ({ token } = await login.json());
     const createCollection = (body) =>
-      send(setupWorker, "POST", "/api/collections", body, token);
+      send(adminWorker, "POST", "/api/collections", body, token);
     assert.equal(
       (
         await createCollection({
@@ -1331,7 +1278,7 @@ test("a schema save adds fields and indexes without changing existing records", 
       201,
     );
   } finally {
-    await setupWorker.dispose();
+    await adminWorker.dispose();
   }
 
   const query = (command) =>
@@ -1409,7 +1356,7 @@ test("a schema save adds fields and indexes without changing existing records", 
         .status,
       400,
     );
-    assert.equal((await patch(update, secret)).status, 401);
+    assert.equal((await patch(update, invalidToken)).status, 401);
     const saved = await patch(update);
     assert.equal(saved.status, 200);
     const result = await saved.json();
@@ -1469,7 +1416,7 @@ test("a schema save adds fields and indexes without changing existing records", 
           headers: { Authorization: `Bearer ${bearer}` },
         },
       );
-    assert.equal((await exportSchema(secret)).status, 401);
+    assert.equal((await exportSchema(invalidToken)).status, 401);
     const exported = await exportSchema(token);
     assert.equal(exported.status, 200);
     assert.equal(exported.headers.get("Cache-Control"), "no-store");
@@ -1520,7 +1467,7 @@ test("a schema save adds fields and indexes without changing existing records", 
 });
 
 test("a portable schema imports atomically and preserves destination-only definitions", async (t) => {
-  const secret = randomBytes(32).toString("base64url");
+  const invalidToken = randomBytes(32).toString("base64url");
   const credentials = {
     email: "importer@example.test",
     password: randomBytes(24).toString("base64url"),
@@ -1532,9 +1479,8 @@ test("a portable schema imports atomically and preserves destination-only defini
     const persist = await mkdtemp(join(tmpdir(), "stackwick-snapshot-"));
     t.after(() => rm(persist, { recursive: true, force: true }));
     await applyLocalMigrations(persist);
-    const worker = await startLocalWorker(persist, {
-      STACKWICK_SETUP_SECRET: { type: "secret_text", value: secret },
-    });
+    await seedAdmin(persist, { ...credentials, name: "Importer" });
+    const worker = await startLocalWorker(persist);
     try {
       const origin = await worker.url;
       const send = (method, pathname, body, token) =>
@@ -1546,20 +1492,6 @@ test("a portable schema imports atomically and preserves destination-only defini
           },
           body: body ? JSON.stringify(body) : undefined,
         });
-      assert.equal(
-        (
-          await send(
-            "POST",
-            `${path}/__admins/records`,
-            {
-              ...credentials,
-              name: "Importer",
-            },
-            secret,
-          )
-        ).status,
-        201,
-      );
       const login = await send(
         "POST",
         `${path}/__admins/auth-with-password`,
@@ -1609,7 +1541,10 @@ test("a portable schema imports atomically and preserves destination-only defini
       parentRevision: "notes-source",
       ...members,
     };
-    assert.equal((await send("POST", path, authCreate, secret)).status, 401);
+    assert.equal(
+      (await send("POST", path, authCreate, invalidToken)).status,
+      401,
+    );
     for (const name of ["email", "password", "password_verifier"]) {
       assert.equal(
         (
@@ -1643,7 +1578,7 @@ test("a portable schema imports atomically and preserves destination-only defini
   const destination = await withAdmin(async (send, persist) => {
     const initial = { id: "import-notes", parentRevision: "root", snapshot };
     assert.equal(
-      (await send("POST", snapshotPath, initial, secret)).status,
+      (await send("POST", snapshotPath, initial, invalidToken)).status,
       401,
     );
     assert.equal(
@@ -1820,16 +1755,19 @@ test("an admin updates and deletes every collection's records through one API", 
   t.after(() => rm(persist, { recursive: true, force: true }));
   await applyLocalMigrations(persist);
 
-  const secret = randomBytes(32).toString("base64url");
+  const invalidToken = randomBytes(32).toString("base64url");
   const firstPassword = randomBytes(24).toString("base64url");
   const secondPassword = randomBytes(24).toString("base64url");
   const secondUpdatedPassword = randomBytes(24).toString("base64url");
   const memberPassword = randomBytes(24).toString("base64url");
   const updatedMemberPassword = randomBytes(24).toString("base64url");
   const otherMemberPassword = randomBytes(24).toString("base64url");
-  const worker = await startLocalWorker(persist, {
-    STACKWICK_SETUP_SECRET: { type: "secret_text", value: secret },
+  await seedAdmin(persist, {
+    name: "First Admin",
+    email: "first@example.test",
+    password: firstPassword,
   });
+  const worker = await startLocalWorker(persist);
   try {
     const origin = await worker.url;
     let token;
@@ -1850,21 +1788,6 @@ test("an admin updates and deletes every collection's records through one API", 
         undefined,
       );
 
-    assert.equal(
-      (
-        await send(
-          "POST",
-          "/api/collections/__admins/records",
-          {
-            name: "First Admin",
-            email: "first@example.test",
-            password: firstPassword,
-          },
-          secret,
-        )
-      ).status,
-      201,
-    );
     const firstLogin = await login(
       "__admins",
       "first@example.test",
@@ -1918,8 +1841,14 @@ test("an admin updates and deletes every collection's records through one API", 
     const memberPath = `/api/collections/members/records/${member.id}`;
 
     assert.equal(
-      (await send("PATCH", memberPath, { display_name: "No access" }, secret))
-        .status,
+      (
+        await send(
+          "PATCH",
+          memberPath,
+          { display_name: "No access" },
+          invalidToken,
+        )
+      ).status,
       401,
     );
     for (const invalid of [
@@ -2095,7 +2024,7 @@ test("an admin updates and deletes every collection's records through one API", 
           "DELETE",
           `/api/collections/members/records/${otherMember.id}`,
           undefined,
-          secret,
+          invalidToken,
         )
       ).status,
       401,

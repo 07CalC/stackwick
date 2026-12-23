@@ -1,15 +1,8 @@
-import { createHash, timingSafeEqual } from "node:crypto";
-import type { AccountCredentials } from "./accounts";
-import { createPasswordVerifier } from "./password";
 import {
   liveSessionConditionsSql,
   sessionTokenPattern,
   tokenVerifier,
 } from "./sessions";
-
-export interface AdminCreateInput extends AccountCredentials {
-  name: string;
-}
 
 export interface AdminDatabase {
   prepare(query: string): {
@@ -18,12 +11,6 @@ export interface AdminDatabase {
       first<T>(): Promise<T | null>;
     };
   };
-}
-
-export function matchesSetupSecret(token: string, secret: string): boolean {
-  const actual = createHash("sha256").update(token).digest();
-  const expected = createHash("sha256").update(secret).digest();
-  return timingSafeEqual(actual, expected);
 }
 
 // Use the same live-account and session predicates at lookup and at the write.
@@ -36,15 +23,6 @@ const liveAdminSessionRows = `
 `;
 export const liveAdminSessions = `SELECT sessions.id ${liveAdminSessionRows}`;
 
-interface AdminIdentity {
-  id: string;
-  created_at: string;
-  updated_at: string;
-  email: string;
-  name: string | null;
-  fields: string;
-}
-
 export async function resolveAdminSession(
   db: AdminDatabase,
   token: string,
@@ -54,44 +32,4 @@ export async function resolveAdminSession(
     .prepare(`${liveAdminSessions} AND sessions.token_verifier = ?`)
     .bind(tokenVerifier(token))
     .first<{ id: string }>();
-}
-
-export async function createAdmin(
-  db: AdminDatabase,
-  { email, password, name }: AdminCreateInput,
-  authorization: { sessionId: string } | { setup: true },
-): Promise<AdminIdentity | null> {
-  const sessionId =
-    "sessionId" in authorization ? authorization.sessionId : null;
-  if (sessionId === null) {
-    const existing = await db
-      .prepare("SELECT 1 AS present FROM __admins LIMIT 1")
-      .first<{ present: number }>();
-    if (existing) return null;
-  }
-
-  const verifier = await createPasswordVerifier(password);
-  const now = new Date().toISOString();
-  // Check both authorization paths in the write, after password derivation.
-  return db
-    .prepare(`
-      INSERT INTO __admins (id, created_at, updated_at, email, password_verifier, name)
-      SELECT ?, ?, ?, ?, ?, ?
-      WHERE (? IS NULL AND NOT EXISTS (SELECT 1 FROM __admins))
-        OR EXISTS (${liveAdminSessions} AND sessions.id = ?)
-      ON CONFLICT(email) DO NOTHING
-      RETURNING id, created_at, updated_at, email, name,
-        (SELECT fields FROM __collections WHERE name = '__admins') AS fields
-    `)
-    .bind(
-      crypto.randomUUID(),
-      now,
-      now,
-      email,
-      verifier,
-      name,
-      sessionId,
-      sessionId,
-    )
-    .first<AdminIdentity>();
 }

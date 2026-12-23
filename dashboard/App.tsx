@@ -62,7 +62,6 @@ function SignIn({
   expired: boolean;
   onSignedIn: (session: Session) => void;
 }) {
-  const [setup, setSetup] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
 
@@ -76,13 +75,6 @@ function SignIn({
     setBusy(true);
     setError("");
     try {
-      if (setup) {
-        await apiRequest(String(values.get("secret")))(`${adminPath}/records`, {
-          method: "POST",
-          body: { ...credentials, name: String(values.get("name")) },
-        });
-        setSetup(false);
-      }
       onSignedIn(
         await apiRequest()<Session>(`${adminPath}/auth-with-password`, {
           method: "POST",
@@ -90,11 +82,7 @@ function SignIn({
         }),
       );
     } catch (failure) {
-      setError(
-        setup && failure instanceof ApiError && failure.status === 409
-          ? "An admin already exists. Sign in with an existing admin account."
-          : messageFor(failure),
-      );
+      setError(messageFor(failure));
     } finally {
       setBusy(false);
     }
@@ -105,26 +93,11 @@ function SignIn({
       <section className="access-panel" aria-label="Dashboard access">
         <Brand />
         <div className="access-heading">
-          <h1>
-            {setup ? "Create the first admin" : "Sign in to your dashboard"}
-          </h1>
-          {setup && (
-            <p className="muted">
-              Use the setup secret configured on this Worker.
-            </p>
-          )}
+          <h1>Sign in to your dashboard</h1>
         </div>
-        {expired && !setup && (
-          <Notice>Your session expired. Sign in again.</Notice>
-        )}
+        {expired && <Notice>Your session expired. Sign in again.</Notice>}
         <form className="form-stack" onSubmit={submit}>
           <fieldset disabled={busy} className="form-stack">
-            {setup && (
-              <label>
-                Name
-                <input name="name" autoComplete="name" required />
-              </label>
-            )}
             <label>
               Email
               <input
@@ -140,46 +113,14 @@ function SignIn({
               <input
                 type="password"
                 name="password"
-                autoComplete={setup ? "new-password" : "current-password"}
-                aria-describedby={
-                  setup ? "setup-password-requirements" : undefined
-                }
+                autoComplete="current-password"
                 required
               />
-              {setup && (
-                <small id="setup-password-requirements" className="muted">
-                  At least 15 characters.
-                </small>
-              )}
             </label>
-            {setup && (
-              <label>
-                Setup secret
-                <input
-                  type="password"
-                  name="secret"
-                  autoComplete="off"
-                  required
-                />
-              </label>
-            )}
             {error && <Notice error>{error}</Notice>}
-            <button type="submit">
-              {busy ? "Connecting…" : setup ? "Create admin" : "Sign in"}
-            </button>
+            <button type="submit">{busy ? "Connecting…" : "Sign in"}</button>
           </fieldset>
         </form>
-        <button
-          className="quiet access-switch"
-          type="button"
-          disabled={busy}
-          onClick={() => {
-            setSetup(!setup);
-            setError("");
-          }}
-        >
-          {setup ? "Back to sign in" : "Set up the first admin"}
-        </button>
       </section>
     </main>
   );
