@@ -1,4 +1,8 @@
 import type { CollectionSchemaDatabase } from "../schema/apply-collection";
+import {
+  type CollectionDefinition,
+  parseCollectionDefinition,
+} from "../schema/collection-definition";
 import { currentSchemaRevisionSql } from "../schema/revision";
 
 export interface CatalogCollection {
@@ -7,6 +11,11 @@ export interface CatalogCollection {
   isSystem: boolean;
   fields: Record<string, unknown>[];
   indexes: Record<string, unknown>[];
+}
+
+export interface AppliedCollection {
+  collection: CollectionDefinition;
+  revision: string;
 }
 
 type CatalogRow = { revision: string } & (
@@ -50,4 +59,20 @@ export async function readCollectionCatalog(
     });
   }
   return { revision: state.revision, collections };
+}
+
+export async function readApplicationCollection(
+  db: Pick<CollectionSchemaDatabase, "prepare">,
+  name: string,
+): Promise<AppliedCollection | null> {
+  const {
+    revision,
+    collections: [catalog],
+  } = await readCollectionCatalog(db, name);
+  if (!catalog || catalog.isSystem) return null;
+
+  const { isSystem: _isSystem, ...definition } = catalog;
+  const collection = parseCollectionDefinition(definition);
+  if (!collection) throw new Error("Invalid applied collection");
+  return { collection, revision };
 }

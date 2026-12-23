@@ -1,8 +1,12 @@
 import { Hono } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import {
+  type AccountCreateInput,
+  type AccountCredentials,
+  createAuthAccount,
+} from "../auth/accounts";
+import {
   type AdminCreateInput,
-  type AdminCredentials,
   createAdmin,
   loginAdmin,
   logoutAdmin,
@@ -24,15 +28,16 @@ import {
   createSchemaSnapshot,
   parseCollectionSnapshotImport,
 } from "../schema/snapshot";
-import {
-  createBaseRecord,
-  deleteBaseRecord,
-  updateBaseRecord,
-} from "./base-records";
-import { readCollectionCatalog } from "./catalog";
+import { readApplicationCollection, readCollectionCatalog } from "./catalog";
 import { listCollectionRecords, viewCollectionRecord } from "./read-records";
 import { parseRecordPage } from "./record-pagination";
 import { projectCollectionRecord } from "./record-projection";
+import {
+  type CreateRecordResult,
+  createBaseRecord,
+  deleteBaseRecord,
+  updateBaseRecord,
+} from "./write-records";
 
 export type CollectionBindings = {
   DB: CollectionSchemaDatabase;
@@ -45,7 +50,7 @@ function readBearerToken(
   return /^Bearer ([^\s]+)$/i.exec(authorization ?? "")?.[1];
 }
 
-function parseAdminCredentials(body: unknown): AdminCredentials | null {
+function parseCredentials(body: unknown): AccountCredentials | null {
   if (
     typeof body !== "object" ||
     body === null ||
@@ -77,9 +82,23 @@ function parseAdminCreateInput(body: unknown): AdminCreateInput | null {
   const { name, ...loginFields } = body;
   if (typeof name !== "string") return null;
   const trimmedName = name.trim();
-  const credentials = parseAdminCredentials(loginFields);
+  const credentials = parseCredentials(loginFields);
   if (!credentials || !trimmedName) return null;
   return { ...credentials, name: trimmedName };
+}
+
+function parseAccountCreateInput(body: unknown): AccountCreateInput | null {
+  if (
+    typeof body !== "object" ||
+    body === null ||
+    !("email" in body) ||
+    !("password" in body)
+  ) {
+    return null;
+  }
+  const { email, password, ...fields } = body;
+  const credentials = parseCredentials({ email, password });
+  return credentials ? { credentials, fields } : null;
 }
 
 const collectionRoutes = new Hono<{ Bindings: CollectionBindings }>();
@@ -373,12 +392,20 @@ collectionRoutes.post(
         !!secret &&
         matchesSetupSecret(token, secret);
       if (session && collection !== "__admins") {
-        const result = await createBaseRecord(
-          db,
-          collection,
-          await context.req.json().catch(() => null),
-          session.id,
-        );
+        const applied = await readApplicationCollection(db, collection);
+        if (!applied)
+          return context.json({ error: "collection_not_found" }, 404);
+
+        const body: unknown = await context.req.json().catch(() => null);
+        let result: CreateRecordResult;
+        if (applied.collection.kind === "auth") {
+          const input = parseAccountCreateInput(body);
+          if (!input)
+            return context.json({ error: "invalid_credentials" }, 400);
+          result = await createAuthAccount(db, applied, input, session.id);
+        } else {
+          result = await createBaseRecord(db, applied, body, session.id);
+        }
         switch (result.status) {
           case "created":
             return context.json(result.record, 201);
@@ -428,7 +455,7 @@ collectionRoutes.post(
     if (context.req.param("collection") !== "__admins") {
       return context.json({ error: "collection_not_found" }, 404);
     }
-    const credentials = parseAdminCredentials(
+    const credentials = parseCredentials(
       await context.req.json().catch(() => null),
     );
     if (!credentials)

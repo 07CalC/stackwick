@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { promisify } from "node:util";
 import { unstable_startWorker } from "wrangler";
+import { verifyPassword } from "../src/auth/password.ts";
 
 const run = promisify(execFile);
 
@@ -810,6 +811,124 @@ test("an admin can create a base record using its applied field definitions", as
       private_note: "Internal",
     },
   ]);
+});
+
+test("an admin can provision accounts in ordinary auth collections", async (t) => {
+  const persist = await mkdtemp(join(tmpdir(), "stackwick-account-create-"));
+  t.after(() => rm(persist, { recursive: true, force: true }));
+  await applyLocalMigrations(persist);
+
+  const secret = randomBytes(32).toString("base64url");
+  const password = ` ${randomBytes(24).toString("base64url")} `;
+  const credentials = { email: "provisioner@example.test", password };
+  const worker = await startLocalWorker(persist, {
+    STACKWICK_SETUP_SECRET: { type: "secret_text", value: secret },
+  });
+  try {
+    const origin = await worker.url;
+    const post = (path, body, bearer) =>
+      worker.fetch(new URL(`/api/collections${path}`, origin), {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          ...(bearer ? { Authorization: `Bearer ${bearer}` } : {}),
+        },
+        body: JSON.stringify(body),
+      });
+    const setup = await post(
+      "/__admins/records",
+      { ...credentials, name: "Provisioner" },
+      secret,
+    );
+    assert.equal(setup.status, 201);
+    const login = await post("/__admins/auth/login", credentials);
+    assert.equal(login.status, 200);
+    const { token } = await login.json();
+    let parentRevision = "root";
+    for (const name of ["members", "partners"]) {
+      const created = await post(
+        "",
+        {
+          id: name,
+          parentRevision,
+          name,
+          kind: "auth",
+          fields: [
+            { name: "active", type: "boolean", required: true },
+            { name: "internal_note", type: "text", hidden: true },
+            { name: "nickname", type: "text" },
+          ],
+        },
+        token,
+      );
+      assert.equal(created.status, 201);
+      parentRevision = name;
+    }
+
+    const input = {
+      email: "  Member@Example.test  ",
+      password,
+      active: false,
+      internal_note: "Internal",
+    };
+    const account = await post("/members/records", input, token);
+    assert.equal(account.status, 201);
+    const member = await account.json();
+    assert.match(member.id, /^[a-f0-9-]{36}$/);
+    assert.ok(Number.isFinite(Date.parse(member.created_at)));
+    assert.deepEqual(member, {
+      id: member.id,
+      created_at: member.created_at,
+      updated_at: member.created_at,
+      active: false,
+      nickname: null,
+    });
+    assert.equal(
+      (
+        await post(
+          "/members/records",
+          { ...input, email: "member@example.test" },
+          token,
+        )
+      ).status,
+      409,
+    );
+    const partner = await post("/partners/records", input, token);
+    assert.equal(partner.status, 201);
+    assert.notEqual((await partner.json()).id, member.id);
+
+    assert.equal((await post("/members/records", input, secret)).status, 401);
+    for (const invalid of [
+      { ...input, password: "short" },
+      { ...input, active: null },
+      { ...input, password_verifier: "provided" },
+    ]) {
+      assert.equal(
+        (await post("/members/records", invalid, token)).status,
+        400,
+      );
+    }
+  } finally {
+    await worker.dispose();
+  }
+
+  const { stdout } = await run("wrangler", [
+    "d1",
+    "execute",
+    "DB",
+    "--local",
+    "--persist-to",
+    persist,
+    "--json",
+    "--command",
+    "SELECT email, password_verifier, internal_note FROM members",
+  ]);
+  const [{ results }] = JSON.parse(stdout);
+  assert.equal(results.length, 1);
+  const [stored] = results;
+  assert.equal(stored.email, "member@example.test");
+  assert.equal(stored.internal_note, "Internal");
+  assert.ok(await verifyPassword(password, stored.password_verifier));
 });
 
 test("a schema save adds fields and indexes without changing existing records", async (t) => {

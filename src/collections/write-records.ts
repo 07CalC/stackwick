@@ -1,21 +1,22 @@
 import { liveAdminSessions } from "../auth/admins";
 import type { CollectionSchemaDatabase } from "../schema/apply-collection";
-import {
-  type FieldDefinition,
-  parseCollectionDefinition,
-} from "../schema/collection-definition";
+import type { FieldDefinition } from "../schema/collection-definition";
 import { currentSchemaRevisionSql } from "../schema/revision";
-import { readCollectionCatalog } from "./catalog";
+import { type AppliedCollection, readApplicationCollection } from "./catalog";
 import {
   projectCollectionRecord,
   type RecordColumns,
 } from "./record-projection";
-import { parseNewRecordValues, parseRecordUpdate } from "./record-values";
+import {
+  parseNewRecordValues,
+  parseRecordUpdate,
+  type StoredRecordValue,
+} from "./record-values";
 
 type BaseRecord = RecordColumns & Record<string, unknown>;
 type RecordWriteFailure = "missing" | "invalid" | "unauthorized" | "conflict";
 type RecordTargetFailure = "record_missing" | "unauthorized" | "conflict";
-type CreateRecordResult =
+export type CreateRecordResult =
   { status: "created"; record: BaseRecord } | { status: RecordWriteFailure };
 type UpdateRecordResult =
   | { status: "updated"; record: BaseRecord }
@@ -45,34 +46,46 @@ async function readBaseRecordCollection(
   db: CollectionSchemaDatabase,
   collectionName: string,
 ) {
-  const {
-    revision,
-    collections: [catalog],
-  } = await readCollectionCatalog(db, collectionName);
-  if (!catalog || catalog.isSystem || catalog.kind !== "base") return null;
-
-  const { isSystem: _isSystem, ...definition } = catalog;
-  const collection = parseCollectionDefinition(definition);
-  if (!collection) throw new Error("Invalid applied collection");
-  return { collection, revision };
+  const applied = await readApplicationCollection(db, collectionName);
+  return applied?.collection.kind === "base" ? applied : null;
 }
 
 export async function createBaseRecord(
   db: CollectionSchemaDatabase,
-  collectionName: string,
+  applied: AppliedCollection,
   input: unknown,
   sessionId: string,
 ): Promise<CreateRecordResult> {
-  const applied = await readBaseRecordCollection(db, collectionName);
-  if (!applied) return { status: "missing" };
-
-  const { collection, revision } = applied;
+  const { collection } = applied;
+  if (collection.kind !== "base") return { status: "missing" };
   const values = parseNewRecordValues(collection.fields, input);
   if (!values) return { status: "invalid" };
+  return insertCollectionRecord(db, applied, values, sessionId);
+}
 
-  const columns = [...builtIns, ...collection.fields.map(({ name }) => name)];
+export async function insertCollectionRecord(
+  db: CollectionSchemaDatabase,
+  { collection, revision }: AppliedCollection,
+  values: readonly StoredRecordValue[],
+  sessionId: string,
+  identity: readonly [
+    column: "email" | "password_verifier",
+    value: string,
+  ][] = [],
+): Promise<CreateRecordResult> {
+  const columns = [
+    ...builtIns,
+    ...collection.fields.map(({ name }) => name),
+    ...identity.map(([name]) => name),
+  ];
   const now = new Date().toISOString();
-  const stored = [crypto.randomUUID(), now, now, ...values];
+  const stored = [
+    crypto.randomUUID(),
+    now,
+    now,
+    ...values,
+    ...identity.map(([, value]) => value),
+  ];
   // One JSON binding leaves room for the session and revision checks on wide tables.
   const projectedValues = columns.map(
     (_, index) => `json_extract(input_json, '$[${index}]')`,

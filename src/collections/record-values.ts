@@ -1,6 +1,6 @@
 import type { FieldDefinition } from "../schema/collection-definition";
 
-type StoredRecordValue = string | number | null;
+export type StoredRecordValue = string | number | null;
 type RecordFieldValue = [name: string, value: StoredRecordValue];
 
 function isRecordValue(

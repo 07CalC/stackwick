@@ -1,12 +1,8 @@
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
+import type { AccountCredentials } from "./accounts";
 import { createPasswordVerifier, verifyPassword } from "./password";
 
-export interface AdminCredentials {
-  email: string;
-  password: string;
-}
-
-export interface AdminCreateInput extends AdminCredentials {
+export interface AdminCreateInput extends AccountCredentials {
   name: string;
 }
 
@@ -31,7 +27,7 @@ export function matchesSetupSecret(token: string, secret: string): boolean {
 
 export async function loginAdmin(
   db: AdminDatabase,
-  { email, password }: AdminCredentials,
+  { email, password }: AccountCredentials,
 ): Promise<{ token: string; expiresAt: number } | null> {
   const account = await db
     .prepare("SELECT id, password_verifier FROM __admins WHERE email = ?")
