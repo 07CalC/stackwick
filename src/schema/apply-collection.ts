@@ -1,8 +1,8 @@
 import { type AdminDatabase, liveAdminSessions } from "../auth/admins";
 import { readCollectionCatalog } from "../collections/catalog";
 import {
-  type BaseCollectionUpdate,
   type CollectionSchema,
+  type CollectionUpdate,
   compileCollection,
   compileCollectionUpdate,
   parseCollectionCreate,
@@ -88,25 +88,26 @@ type UpdateResult =
   | { status: "updated"; collection: CollectionSchema }
   | { status: "missing" | "invalid" | SchemaConflict };
 
-export async function updateBaseCollection(
+export async function updateCollection(
   db: CollectionSchemaDatabase,
-  { schema: desired, explicitVisibility }: BaseCollectionUpdate,
+  { schema: desired, explicitVisibility }: CollectionUpdate,
   sessionId: string,
 ): Promise<UpdateResult> {
   const current = await db
     .prepare(`
-    SELECT state.revision, state.reused, collection.fields, collection.indexes
+    SELECT state.revision, state.reused, collection.is_system,
+      collection.fields, collection.indexes
     FROM (
       SELECT ${currentSchemaRevisionSql} AS revision,
         EXISTS (SELECT 1 FROM __migrations WHERE id = ?) AS reused
     ) AS state
-    LEFT JOIN __collections AS collection
-      ON collection.name = ? AND collection.kind = 'base' AND collection.is_system = 0
+    LEFT JOIN __collections AS collection ON collection.name = ?
   `)
     .bind(desired.id, desired.name)
     .first<{
       revision: string;
       reused: number;
+      is_system: number | null;
       fields: string | null;
       indexes: string | null;
     }>();
@@ -115,6 +116,7 @@ export async function updateBaseCollection(
     return { status: "conflict" };
   if (current.fields === null || current.indexes === null)
     return { status: "missing" };
+  if (current.is_system) return { status: "invalid" };
 
   const applied = parseCollectionCreate({
     ...desired,

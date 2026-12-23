@@ -3,8 +3,8 @@ import { test } from "node:test";
 import {
   compileCollection,
   compileCollectionUpdate,
-  parseBaseCollectionUpdate,
   parseCollectionCreate,
+  parseCollectionUpdate,
 } from "../src/schema/collection-definition.ts";
 
 const request = {
@@ -80,9 +80,10 @@ test("schema updates derive only compatible additions from the full definition",
     fields: [...request.fields, details],
     indexes: [...request.indexes, detailsIndex],
   };
-  const desired = parseBaseCollectionUpdate("tasks", update);
+  const desired = parseCollectionUpdate("tasks", update, "base");
   assert.ok(current);
   assert.ok(desired);
+  assert.equal(desired.schema.kind, "base");
   const delta = compileCollectionUpdate(current, desired.schema);
   assert.deepEqual(delta?.statements, [
     'ALTER TABLE "tasks" ADD COLUMN "details" TEXT',
@@ -111,10 +112,36 @@ test("schema updates derive only compatible additions from the full definition",
     },
     { ...update, fields: request.fields, indexes: request.indexes },
   ]) {
-    const incompatible = parseBaseCollectionUpdate("tasks", definition);
+    const incompatible = parseCollectionUpdate("tasks", definition, "base");
     assert.ok(incompatible);
     assert.equal(compileCollectionUpdate(current, incompatible.schema), null);
   }
+
+  const authUpdate = parseCollectionUpdate(
+    "members",
+    {
+      id: "update-members",
+      parentRevision: request.id,
+      fields: [{ name: "display_name", type: "text" }],
+      indexes: [],
+    },
+    "auth",
+  );
+  assert.ok(authUpdate);
+  assert.equal(authUpdate.schema.kind, "auth");
+  assert.equal(
+    parseCollectionUpdate(
+      "members",
+      {
+        id: "update-members",
+        parentRevision: request.id,
+        fields: [{ name: "email", type: "text" }],
+        indexes: [],
+      },
+      "auth",
+    ),
+    null,
+  );
 });
 
 test("snapshot changes preserve unmentioned fields and indexes", () => {

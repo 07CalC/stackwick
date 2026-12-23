@@ -31,7 +31,7 @@ export interface CollectionSchema
   extends SchemaApplyIdentity,
     CollectionDefinition {}
 
-export interface BaseCollectionUpdate {
+export interface CollectionUpdate {
   schema: CollectionSchema;
   explicitVisibility: ReadonlySet<string>;
 }
@@ -241,10 +241,11 @@ export function parseCollectionDefinition(
   };
 }
 
-export function parseBaseCollectionUpdate(
+export function parseCollectionUpdate(
   name: string,
   input: unknown,
-): BaseCollectionUpdate | null {
+  kind: CollectionDefinition["kind"],
+): CollectionUpdate | null {
   if (
     !hasOnlyKeys(input, ["id", "parentRevision", "fields", "indexes"]) ||
     !Array.isArray(input.fields) ||
@@ -252,7 +253,7 @@ export function parseBaseCollectionUpdate(
   ) {
     return null;
   }
-  const schema = parseCollectionCreate({ ...input, name, kind: "base" });
+  const schema = parseCollectionCreate({ ...input, name, kind });
   if (!schema) return null;
   const explicitVisibility = new Set<string>();
   for (const [index, field] of schema.fields.entries()) {

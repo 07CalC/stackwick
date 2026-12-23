@@ -43,8 +43,7 @@ export function SchemaForm({
   );
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  const readOnly =
-    !!collection && (collection.isSystem || collection.kind === "auth");
+  const readOnly = !!collection && collection.isSystem;
   const indexedFields = [
     ...new Set([
       "id",
@@ -126,13 +125,7 @@ export function SchemaForm({
             </label>
           </div>
         )}
-        {readOnly && (
-          <Notice>
-            {collection?.isSystem
-              ? "System schema is read-only."
-              : "Auth schema is read-only in this view."}
-          </Notice>
-        )}
+        {readOnly && <Notice>System schema is read-only.</Notice>}
 
         <section className="schema-section" aria-label="Fields">
           <div className="section-heading">

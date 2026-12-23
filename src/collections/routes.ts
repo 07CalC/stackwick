@@ -22,12 +22,12 @@ import {
   applyCollection,
   type CollectionSchemaDatabase,
   importCollectionSnapshot,
-  updateBaseCollection,
+  updateCollection,
 } from "../schema/apply-collection";
 import {
   hasOnlyKeys,
-  parseBaseCollectionUpdate,
   parseCollectionCreate,
+  parseCollectionUpdate,
 } from "../schema/collection-definition";
 import {
   createSchemaSnapshot,
@@ -273,13 +273,16 @@ collectionRoutes.patch(
         return context.json({ error: "unauthorized" }, 401);
       }
 
-      const desired = parseBaseCollectionUpdate(
-        context.req.param("collection"),
+      const name = context.req.param("collection");
+      const catalog = await readCollectionCatalog(context.env.DB, name);
+      const desired = parseCollectionUpdate(
+        name,
         await context.req.json().catch(() => null),
+        catalog.collections[0]?.kind ?? "base",
       );
       if (!desired) return context.json({ error: "invalid_collection" }, 400);
 
-      const result = await updateBaseCollection(
+      const result = await updateCollection(
         context.env.DB,
         desired,
         session.id,

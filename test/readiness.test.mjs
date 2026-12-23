@@ -1253,6 +1253,17 @@ test("a schema save adds fields and indexes without changing existing records", 
   };
   const title = { name: "title", type: "text", required: true, hidden: false };
   const oldIndex = { name: "idx_notes_created", fields: ["created_at"] };
+  const memberName = {
+    name: "display_name",
+    type: "text",
+    required: true,
+    hidden: false,
+  };
+  const memberNickname = { name: "nickname", type: "text", hidden: true };
+  const memberIndex = {
+    name: "idx_members_display",
+    fields: ["display_name"],
+  };
   const send = async (worker, method, path, body, token) =>
     worker.fetch(new URL(path, await worker.url), {
       method,
@@ -1291,22 +1302,31 @@ test("a schema save adds fields and indexes without changing existing records", 
     );
     assert.equal(login.status, 200);
     ({ token } = await login.json());
+    const createCollection = (body) =>
+      send(setupWorker, "POST", "/api/collections", body, token);
     assert.equal(
       (
-        await send(
-          setupWorker,
-          "POST",
-          "/api/collections",
-          {
-            id: "create-notes",
-            parentRevision: "root",
-            name: "notes",
-            kind: "base",
-            fields: [title],
-            indexes: [oldIndex],
-          },
-          token,
-        )
+        await createCollection({
+          id: "create-members",
+          parentRevision: "root",
+          name: "members",
+          kind: "auth",
+          fields: [memberName],
+          indexes: [],
+        })
+      ).status,
+      201,
+    );
+    assert.equal(
+      (
+        await createCollection({
+          id: "create-notes",
+          parentRevision: "create-members",
+          name: "notes",
+          kind: "base",
+          fields: [title],
+          indexes: [oldIndex],
+        })
       ).status,
       201,
     );
@@ -1329,6 +1349,10 @@ test("a schema save adds fields and indexes without changing existing records", 
   await query(`INSERT INTO notes (id, created_at, updated_at, title) VALUES
     ('one', '2026-01-01', '2026-01-01', 'Shared'),
     ('two', '2026-01-01', '2026-01-01', 'Shared')`);
+  await query(`INSERT INTO members
+    (id, created_at, updated_at, email, password_verifier, display_name)
+    VALUES ('member-one', '2026-01-01', '2026-01-01',
+      'member@example.test', 'verifier', 'Member')`);
 
   const worker = await startLocalWorker(persist);
   try {
@@ -1400,6 +1424,44 @@ test("a schema save adds fields and indexes without changing existing records", 
       ],
     });
     assert.equal((await patch(update)).status, 409);
+
+    const authUpdate = {
+      id: "edit-members",
+      parentRevision: "edit-notes",
+      fields: [memberName, memberNickname],
+      indexes: [memberIndex],
+    };
+    const patchMembers = (definition, bearer = token) =>
+      send(worker, "PATCH", "/api/collections/members", definition, bearer);
+    assert.equal(
+      (
+        await patchMembers({
+          ...authUpdate,
+          fields: [memberName, { name: "password", type: "text" }],
+        })
+      ).status,
+      400,
+    );
+    assert.equal(
+      (
+        await patchMembers({
+          ...authUpdate,
+          fields: [memberNickname],
+        })
+      ).status,
+      400,
+    );
+    const savedMembers = await patchMembers(authUpdate);
+    assert.equal(savedMembers.status, 200);
+    const membersResult = await savedMembers.json();
+    assert.equal(membersResult.revision, "edit-members");
+    assert.deepEqual(membersResult.collection, {
+      name: "members",
+      kind: "auth",
+      fields: [memberName, { ...memberNickname, required: false }],
+      indexes: [{ ...memberIndex, unique: false }],
+    });
+
     const exportSchema = async (bearer) =>
       worker.fetch(
         new URL("/api/collections?format=snapshot", await worker.url),
@@ -1414,7 +1476,7 @@ test("a schema save adds fields and indexes without changing existing records", 
     const snapshot = await exported.json();
     assert.deepEqual(snapshot, {
       version: 2,
-      collections: [result.collection],
+      collections: [membersResult.collection, result.collection],
     });
     assert.deepEqual(await (await exportSchema(token)).json(), snapshot);
   } finally {
@@ -1433,7 +1495,7 @@ test("a schema save adds fields and indexes without changing existing records", 
       body: null,
       indexed_field: "title",
       index_unique: 0,
-      applies: 2,
+      applies: 4,
     },
     {
       id: "two",
@@ -1441,7 +1503,18 @@ test("a schema save adds fields and indexes without changing existing records", 
       body: null,
       indexed_field: "title",
       index_unique: 0,
-      applies: 2,
+      applies: 4,
+    },
+  ]);
+  const { stdout: memberStdout } = await query(
+    `SELECT id, email, display_name, nickname FROM members`,
+  );
+  assert.deepEqual(JSON.parse(memberStdout)[0].results, [
+    {
+      id: "member-one",
+      email: "member@example.test",
+      display_name: "Member",
+      nickname: null,
     },
   ]);
 });
