@@ -45,7 +45,7 @@ test("liveness succeeds before D1 bootstrap", async (t) => {
   assert.equal(readiness.status, 503);
 });
 
-test("first-admin setup requires the setup secret and creates only one admin", async (t) => {
+test("collection record creation requires first-admin setup or a live admin session", async (t) => {
   const persist = await mkdtemp(join(tmpdir(), "stackwick-setup-"));
   t.after(() => rm(persist, { recursive: true, force: true }));
   await applyLocalMigrations(persist);
@@ -56,21 +56,36 @@ test("first-admin setup requires the setup secret and creates only one admin", a
     STACKWICK_SETUP_SECRET: { type: "secret_text", value: secret },
   });
   try {
-    const endpoint = new URL("/api/setup/admin", await worker.url);
-    const setup = (email, token) =>
-      worker.fetch(endpoint, {
+    const origin = await worker.url;
+    const admins = "/api/collections/__admins";
+    const post = (path, email, token, submittedPassword = password) =>
+      worker.fetch(new URL(path, origin), {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
-          Authorization: `Bearer ${token}`,
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
         },
-        body: JSON.stringify({ email, password }),
+        body: JSON.stringify({ email, password: submittedPassword }),
       });
+    const create = (email, token) => post(`${admins}/records`, email, token);
 
-    assert.equal((await setup("denied@example.test", "incorrect")).status, 401);
+    assert.equal(
+      (await create("denied@example.test", "incorrect")).status,
+      401,
+    );
+    assert.equal(
+      (
+        await post(
+          "/api/collections/notes/records",
+          "denied@example.test",
+          secret,
+        )
+      ).status,
+      401,
+    );
     const responses = await Promise.all([
-      setup("first@example.test", secret),
-      setup("second@example.test", secret),
+      create("first@example.test", secret),
+      create("second@example.test", secret),
     ]);
     assert.deepEqual(
       responses.map((response) => response.status).sort(),
@@ -79,7 +94,29 @@ test("first-admin setup requires the setup secret and creates only one admin", a
     const created = responses.find((response) => response.status === 201);
     assert.deepEqual(await created.json(), { created: true });
 
-    assert.equal((await setup("retry@example.test", secret)).status, 409);
+    assert.equal((await create("retry@example.test", secret)).status, 409);
+    assert.equal(
+      (await post("/api/setup/admin", "old@example.test", secret)).status,
+      404,
+    );
+    const firstEmail =
+      responses[0].status === 201
+        ? "first@example.test"
+        : "second@example.test";
+    const loginPath = `${admins}/auth/login`;
+    const wrongPassword = randomBytes(24).toString("base64url");
+    assert.equal(
+      (await post(loginPath, firstEmail, undefined, wrongPassword)).status,
+      401,
+    );
+    const login = await post(loginPath, firstEmail);
+    assert.equal(login.status, 200);
+    const { token, expiresAt } = await login.json();
+    assert.equal(typeof token, "string");
+    assert.ok(expiresAt > Math.floor(Date.now() / 1000));
+    const second = await create("added@example.test", token);
+    assert.equal(second.status, 201);
+    assert.deepEqual(await second.json(), { created: true });
   } finally {
     await worker.dispose();
   }
@@ -95,8 +132,16 @@ test("first-admin setup requires the setup secret and creates only one admin", a
     "SELECT id, email, password_verifier FROM __admins",
   ]);
   const rows = JSON.parse(stdout)[0].results;
-  assert.equal(rows.length, 1);
-  const { id, email, password_verifier: verifier } = rows[0];
+  assert.equal(rows.length, 2);
+  assert.equal(
+    rows.filter((row) => row.email === "added@example.test").length,
+    1,
+  );
+  const {
+    id,
+    email,
+    password_verifier: verifier,
+  } = rows.find((row) => row.email !== "added@example.test");
   assert.match(id, /^[a-f0-9-]{36}$/);
   assert.ok(["first@example.test", "second@example.test"].includes(email));
   const [format, salt, hash] = verifier.split("$");

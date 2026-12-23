@@ -16,6 +16,8 @@ Modular monolith. One deployable Worker, feature-first TypeScript modules, thin 
 
 A create-record request reaches one route regardless of client. The HTTP boundary validates input and resolves the session. Collection and operation are checked by authorization. The collection operation validates writable fields and sends bound values to D1. The route maps the result to HTTP. An operator session bypasses operation rules, not protected invariants. Preserve this path when user-editable rules arrive; future row-constrained rules must constrain queries before pagination, not filter response pages.
 
+The shared create-record route dispatches `__admins` to typed account creation. This operation checks for a live admin session at the write, or atomically checks the collection is empty when the caller presents the Worker setup secret.
+
 ## Local and hosted boundaries
 
 The local server runs the same Worker with simulated bindings. There is no separate dev backend. The standalone backend owns schema tooling and project scripts. The CLI repo should rely on the tagged project's documented command contract, not import Worker internals or carry a second schema compiler.

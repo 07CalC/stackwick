@@ -1,8 +1,11 @@
 import { Hono } from "hono";
-import { type SetupBindings, setupRoutes } from "./auth/setup-routes";
+import {
+  type CollectionBindings,
+  collectionRoutes,
+} from "./collections/routes";
 import { bootstrapIsReady } from "./readiness/bootstrap";
 
-const app = new Hono<{ Bindings: SetupBindings }>();
+const app = new Hono<{ Bindings: CollectionBindings }>();
 
 app.get("/api/health", (context) => {
   context.header("Cache-Control", "no-store");
@@ -15,6 +18,6 @@ app.get("/ready", async (context) => {
   return context.json({ ready }, ready ? 200 : 503);
 });
 
-app.route("/api/setup", setupRoutes);
+app.route("/api/collections", collectionRoutes);
 
 export default app;
