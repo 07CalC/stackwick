@@ -9,6 +9,8 @@ A collection has a name, a kind, typed field definitions, and managed indexes. T
 | Base | Application data | Record CRUD |
 | Auth | Accounts scoped to the collection | Record CRUD, email/password login, `me`, logout |
 
+Every record route applies to every collection in the catalog, including auth collections and system collections such as `__admins`. Collection kind and fixed access rules determine invariants and authorization; they do not select a separate route or method.
+
 | Route | Method | Operation |
 | --- | --- | --- |
 | `/api/collections/:collection/records` | `GET` | List |
@@ -19,37 +21,37 @@ A collection has a name, a kind, typed field definitions, and managed indexes. T
 
 - Validate create and update bodies against the applied collection catalog. Reject unknown fields and writes to server-managed fields. An omitted field in a `PATCH` retains its current value.
 - Use one catalog-driven response projection wherever an endpoint returns a collection record. It returns fields with `hidden: false` and the built-in `id`, `created_at`, and `updated_at` fields. A field with `hidden: true` stays in storage and outside record responses, including for superusers. System collections lock field visibility. Credential and session material stays private.
-- Record creation returns `201` with the projected record. For base collections, send a JSON object keyed by field name. Omitted nullable fields are stored as `null`. Missing required fields, type mismatches, unknown fields, and caller-assigned built-in columns yield `400`. Integer values must be safe JSON integers. Unique-index conflicts yield `409`.
+- Record creation returns `201` with the projected record. Send a JSON object keyed by field name. Omitted nullable fields are stored as `null`. Missing required fields, type mismatches, unknown fields, and caller-assigned built-in columns yield `400`. Integer values must be safe JSON integers. Unique-index conflicts yield `409`. Auth collections accept `email` and `password` in the same object as described under Auth.
 - Bound list sizes and default to `created_at DESC, id ASC`. The `id` tie-breaker gives a deterministic order when records share a timestamp.
 
 ### List records
 
-`GET /api/collections/:collection/records` requires a live admin session and supports base and auth collections. It accepts positive integer `page` and `perPage` query parameters, defaulting to `1` and `25`. Page size is limited to `100`. Invalid pagination yields `400`. An unknown collection yields `404`.
+`GET /api/collections/:collection/records` requires a live admin session and works for every collection, including system collections. It accepts positive integer `page` and `perPage` query parameters, defaulting to `1` and `25`. Page size is limited to `100`. Invalid pagination yields `400`. An unknown collection yields `404`.
 
 The response is `{ page, perPage, totalItems, totalPages, items }`. `items` holds the projected records. A page beyond the last page returns an empty `items` array and the collection's totals. An empty collection has zero total pages. A schema save that overlaps the list request can yield `409`. Retry the list against the updated schema.
 
 ### View a record
 
-`GET /api/collections/:collection/records/:id` requires a live admin session and supports base and auth collections. It returns `200` with the projected record. An unknown collection or record yields `404` with `collection_not_found` or `record_not_found`, respectively. A schema save that overlaps the lookup can yield `409`. Retry the lookup against the updated schema.
+`GET /api/collections/:collection/records/:id` requires a live admin session and works for every collection, including system collections. It returns `200` with the projected record. An unknown collection or record yields `404` with `collection_not_found` or `record_not_found`, respectively. A schema save that overlaps the lookup can yield `409`. Retry the lookup against the updated schema.
 
-### Update a base record
+### Update a record
 
-`PATCH /api/collections/:collection/records/:id` requires a live admin session and currently supports base collections. Send a JSON object with at least one field and at most 8 KiB. An explicit `null` clears a nullable field. Omitted fields retain their values. A successful update sets `updated_at` and returns `200` with the projected record.
+`PATCH /api/collections/:collection/records/:id` requires a live admin session and works for every collection, including auth and system collections. Send a JSON object with at least one field and at most 8 KiB. An explicit `null` clears a nullable field. Omitted fields retain their values. A successful update sets `updated_at` and returns `200` with the projected record. Auth collections apply the same email normalization, password validation, and private credential storage described under Auth; omitted credential fields retain their values.
 
-Invalid bodies yield `400`. An unknown or unsupported collection yields `404` with `collection_not_found`, and an unknown record yields `404` with `record_not_found`. A unique-index conflict or overlapping schema save can yield `409` with `update_conflict`. The record is unchanged after a rejected update.
+Invalid bodies yield `400`. An unknown collection yields `404` with `collection_not_found`, and an unknown record yields `404` with `record_not_found`. A unique-index conflict or overlapping schema save can yield `409` with `update_conflict`. The record is unchanged after a rejected update.
 
-### Delete a base record
+### Delete a record
 
-`DELETE /api/collections/:collection/records/:id` requires a live admin session and currently supports base collections. A successful deletion returns `204` with an empty body. An unknown or unsupported collection yields `404` with `collection_not_found`. A missing or previously deleted record yields `404` with `record_not_found`. An overlapping schema save can yield `409` with `schema_conflict`.
+`DELETE /api/collections/:collection/records/:id` requires a live admin session and works for every collection, including auth and system collections. A successful deletion returns `204` with an empty body. An unknown collection yields `404` with `collection_not_found`. A missing or previously deleted record yields `404` with `record_not_found`. An overlapping schema save can yield `409` with `schema_conflict`. System collection invariants still apply.
 
 ## Auth and superusers
 
 - A server-resolved session identifies an auth collection and a live account record. A session for the reserved system auth collection `__admins` grants superuser authority. Ordinary auth sessions are limited to their own account and session operations in v0.1.
-- Superusers bypass collection API rules and may manage records, add admins, create ordinary auth accounts, and inspect and revoke sessions. They use typed operations for credential, session, and schema changes. The server assigns session identities and keeps credential and session verifiers private. System collection invariants apply to every request, including superuser requests.
+- Superusers bypass collection API rules and may manage records, add admins, create ordinary auth accounts, and inspect and revoke sessions. They use the same collection routes for records and schema changes and typed operations for credential and session changes. The server assigns session identities and keeps credential and session verifiers private. System collection invariants apply to every request, including superuser requests.
 - First-admin setup requires an operator-provided secret and an atomic first-admin check. No seeded remote account. Use maintained password-storage implementations and verify chosen secure settings on the intended Workers plan. No password, verifier, or session credential in logs. Session expiry/revocation is enforced server-side; same-origin dashboard cookie writes need CSRF protection.
-- Admin creation uses `POST /api/collections/__admins/records`. It requires a live admin session or the Worker setup secret while the admin collection is empty. The setup secret is a bearer credential scoped to this operation. The response is `201` with the projected admin record. A valid setup token used after an admin exists, or an attempt to reuse an admin email, yields `409`.
+- Admin creation uses `POST /api/collections/__admins/records`. It requires a live admin session or the Worker setup secret while the admin collection is empty. The setup secret is a bearer credential scoped to this operation. The response is `201` with the projected admin record. A valid setup token used after an admin exists, or an attempt to reuse an admin email, yields `409`. Admin records are listed, viewed, updated, and deleted through the same collection record routes as any other collection.
 - Admin creation and account login require `email` and `password`. Email is trimmed and lowercased. Passwords are preserved as entered and require at least 15 Unicode code points and at most 1,024 UTF-8 bytes.
-- `POST /api/collections/:collection/auth/login` takes a JSON body with `email` and `password` and returns `token` and `expiresAt` in Unix seconds. The bearer session lasts one hour and belongs to the account in the requested auth collection. Malformed credentials yield `400`, incorrect credentials yield `401`, and a missing collection or a base collection yields `404`.
+- `POST /api/collections/:collection/auth-with-password` takes a JSON body with `email` and `password` and returns `token` and `expiresAt` in Unix seconds. The bearer session lasts one hour and belongs to the account in the requested auth collection. Malformed credentials yield `400`, incorrect credentials yield `401`, and a missing collection or a base collection yields `404`.
 - Admin creation requires a `name` string. The Worker trims it and returns `400` if the name is missing, null, or blank. An invalid admin creation body returns `invalid_credentials` with a `field` and `message` for the first validation error. Existing accounts with a null name can still sign in and receive `name: null` from `me`.
 - Ordinary account provisioning uses `POST /api/collections/:collection/records` with a live admin session. Send `email` and `password` alongside the application fields in the same JSON object. The Worker applies the same credential validation as admin creation and validates the application fields against the collection schema. It returns `201` with the projected record. Email, password, and the stored verifier stay private. Invalid input yields `400`. Reusing a normalized email within the same collection yields `409`.
 - `GET /api/collections/:collection/auth/me` resolves a live bearer session for the requested auth collection and returns the session's account using the collection response projection. The bootstrap admin catalog exposes `id`, `created_at`, `updated_at`, and `name`. Missing, expired, revoked, or invalid sessions yield `401`, as do sessions from another collection. A missing collection or a base collection yields `404`. A schema save that overlaps an account lookup can yield `409` with `schema_conflict`.
@@ -103,8 +105,8 @@ Fields support `text`, `integer`, `real`, and `boolean`. Omitted `fields` or `in
 
 Use `kind: "auth"` to create an account collection. The Worker adds private `email` and `password_verifier` columns and enforces email uniqueness within the collection. Auth collections reserve the field names `email`, `password`, and `password_verifier` for account operations. Catalog and snapshot definitions contain the application fields and explicitly managed indexes.
 
-### Update a base collection
+### Update a collection
 
-`PATCH /api/collections/:collection` takes an apply `id`, the current `parentRevision`, and the complete edited `fields` and `indexes` arrays. Keep each existing definition, with the option to change `hidden` on an existing field. An omitted `hidden` on an existing field preserves its visibility. Visibility changes update only the catalog and schema revision. New fields must be nullable. An index can reference a field added in the same save.
+`PATCH /api/collections/:collection` takes an apply `id`, the current `parentRevision`, and the complete edited `fields` and `indexes` arrays. Non-system base and auth collections use this same route; auth collections keep their reserved account fields and private credential columns. Keep each existing definition, with the option to change `hidden` on an existing field. An omitted `hidden` on an existing field preserves its visibility. Visibility changes update only the catalog and schema revision. New fields must be nullable. An index can reference a field added in the same save.
 
-Success returns `200` with the updated `collection` and `revision`. An unchanged definition, a field or index removal, or an unsupported edit yields `400`. System collection definitions are read-only through this API. An unknown base collection yields `404`. A stale revision, reused apply ID, or index conflict yields `409`. A failed save preserves the previous schema and records.
+Success returns `200` with the updated `collection` and `revision`. An unchanged definition, a field or index removal, or an unsupported edit yields `400`. System collection definitions are read-only through this API. An unknown collection yields `404`. A stale revision, reused apply ID, or index conflict yields `409`. A failed save preserves the previous schema and records.

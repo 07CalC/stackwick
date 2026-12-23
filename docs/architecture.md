@@ -14,15 +14,15 @@ Modular monolith. One deployable Worker, feature-first TypeScript modules, thin 
 
 ## Collection API
 
-Base collections and all auth collections, including `__admins`, use one collection API and the same authorization model. Apply collection-specific access decisions through the target collection's rules and reuse the same routes. Authorization evaluates the resolved principal, the requested operation, and the collection's policy. v0.1 uses fixed rules, including the superuser grant for operator sessions. Protected invariants apply to every caller.
+Every collection, whether base, auth, or system, uses one collection API and the same authorization model. Collection kind and fixed access rules apply invariants and permissions through the target collection; they do not add separate routes or operations. Authorization evaluates the resolved principal, the requested operation, and the collection's policy. v0.1 uses fixed rules, including the superuser grant for operator sessions. Protected invariants apply to every caller.
 
 The HTTP boundary validates input, resolves the session, and maps the result to HTTP. Collection operations validate writable fields and send bound values to D1. Future row-constrained rules apply to the database query before pagination.
 
-The shared create-record route dispatches auth account creation to the auth module, which owns password handling. For `__admins`, the write checks for a live admin session, or atomically checks that the collection is empty when the caller presents the Worker setup secret. The applied catalog supplies the same response projection for account records and application records.
+The shared record create and update routes dispatch auth account handling to the auth module, which owns email normalization, password verification, and private credential storage. For `__admins`, the write checks for a live admin session, or atomically checks that the collection is empty when the caller presents the Worker setup secret. The applied catalog supplies the same response projection for account records and application records.
 
 Record listing and lookup use one read path for all collection kinds. After authorization, the catalog supplies the table and the fields eligible for the response. The query selects those fields and the built-in record columns.
 
-Login, `me`, and logout use the same auth collection lookup for every account. The catalog identifies the auth table and its visible fields. The session stays scoped to that table and account. Operator authorization checks for a live session in the reserved system collection.
+Password login (`auth-with-password`), `me`, and logout use the same auth collection lookup for every account. The catalog identifies the auth table and its visible fields. The session stays scoped to that table and account. Operator authorization checks for a live session in the reserved system collection.
 
 ## Local and hosted boundaries
 
