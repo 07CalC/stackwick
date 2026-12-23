@@ -117,6 +117,34 @@ export function visibleRecordFields(
   return visible;
 }
 
+// Parse stored catalog fields for record write validation. Auth credential
+// columns are owned by the auth module and excluded from application fields.
+export function parseWritableRecordFields(
+  kind: CollectionDefinition["kind"],
+  fields: readonly unknown[],
+): FieldDefinition[] {
+  const fieldNames = new Set(builtInFields);
+  const parsedFields: FieldDefinition[] = [];
+  for (const definition of fields) {
+    if (
+      kind === "auth" &&
+      typeof definition === "object" &&
+      definition !== null &&
+      "name" in definition &&
+      typeof definition.name === "string" &&
+      reservedAuthFields.has(definition.name)
+    ) {
+      continue;
+    }
+    const field = parseField(definition);
+    if (!field || fieldNames.has(field.name))
+      throw new Error("Invalid applied record field");
+    fieldNames.add(field.name);
+    parsedFields.push(field);
+  }
+  return parsedFields;
+}
+
 export function visibleAuthFields(
   fields: readonly Record<string, unknown>[],
 ): FieldDefinition[] {

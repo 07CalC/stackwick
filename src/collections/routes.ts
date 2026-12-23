@@ -3,8 +3,10 @@ import { bodyLimit } from "hono/body-limit";
 import {
   type AccountCreateInput,
   type AccountCredentials,
+  type AccountUpdateInput,
   createAuthAccount,
   readCollectionIdentity,
+  updateAuthAccount,
 } from "../auth/accounts";
 import {
   type AdminCreateInput,
@@ -31,14 +33,18 @@ import {
   createSchemaSnapshot,
   parseCollectionSnapshotImport,
 } from "../schema/snapshot";
-import { readApplicationCollection, readCollectionCatalog } from "./catalog";
+import {
+  readApplicationCollection,
+  readCollectionCatalog,
+  readWritableRecordCollection,
+} from "./catalog";
 import { listCollectionRecords, viewCollectionRecord } from "./read-records";
 import { parseRecordPage } from "./record-pagination";
 import { projectCollectionRecord } from "./record-projection";
 import {
   type CreateRecordResult,
   createBaseRecord,
-  deleteBaseRecord,
+  deleteCollectionRecord,
   updateBaseRecord,
 } from "./write-records";
 
@@ -58,6 +64,34 @@ interface CredentialInputError {
   message: string;
 }
 
+function parseEmail(value: unknown): string | CredentialInputError {
+  const email = typeof value === "string" ? value.trim().toLowerCase() : "";
+  if (email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+    return {
+      field: "email",
+      message:
+        "Enter an email address with a domain such as example.com. The address can be up to 254 characters.",
+    };
+  }
+  return email;
+}
+
+function parsePassword(value: unknown): string | CredentialInputError {
+  if (typeof value !== "string" || [...value].length < 15) {
+    return {
+      field: "password",
+      message: "Use a password with at least 15 characters.",
+    };
+  }
+  if (new TextEncoder().encode(value).length > 1024) {
+    return {
+      field: "password",
+      message: "Use a password with at most 1,024 UTF-8 bytes.",
+    };
+  }
+  return value;
+}
+
 function parseCredentials(
   body: unknown,
 ): AccountCredentials | CredentialInputError {
@@ -68,28 +102,10 @@ function parseCredentials(
     };
   }
 
-  const email =
-    typeof body.email === "string" ? body.email.trim().toLowerCase() : "";
-  const { password } = body;
-  if (email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
-    return {
-      field: "email",
-      message:
-        "Enter an email address with a domain such as example.com. The address can be up to 254 characters.",
-    };
-  }
-  if (typeof password !== "string" || [...password].length < 15) {
-    return {
-      field: "password",
-      message: "Use a password with at least 15 characters.",
-    };
-  }
-  if (new TextEncoder().encode(password).length > 1024) {
-    return {
-      field: "password",
-      message: "Use a password with at most 1,024 UTF-8 bytes.",
-    };
-  }
+  const email = parseEmail(body.email);
+  if (typeof email !== "string") return email;
+  const password = parsePassword(body.password);
+  if (typeof password !== "string") return password;
   return { email, password };
 }
 
@@ -124,6 +140,25 @@ function parseAccountCreateInput(body: unknown): AccountCreateInput | null {
   const { email, password, ...fields } = body;
   const credentials = parseCredentials({ email, password });
   return "field" in credentials ? null : { credentials, fields };
+}
+
+function parseAccountUpdateInput(body: unknown): AccountUpdateInput | null {
+  if (typeof body !== "object" || body === null || Array.isArray(body)) {
+    return null;
+  }
+  const { email, password, ...fields } = body as Record<string, unknown>;
+  const credentials: AccountUpdateInput["credentials"] = {};
+  if (Object.hasOwn(body, "email")) {
+    const parsed = parseEmail(email);
+    if (typeof parsed !== "string") return null;
+    credentials.email = parsed;
+  }
+  if (Object.hasOwn(body, "password")) {
+    const parsed = parsePassword(password);
+    if (typeof parsed !== "string") return null;
+    credentials.password = parsed;
+  }
+  return { credentials, fields };
 }
 
 const collectionRoutes = new Hono<{ Bindings: CollectionBindings }>();
@@ -339,13 +374,22 @@ collectionRoutes.patch(
         return context.json({ error: "unauthorized" }, 401);
       }
 
-      const result = await updateBaseRecord(
+      const body: unknown = await context.req.json().catch(() => null);
+      const target = await readWritableRecordCollection(
         db,
         context.req.param("collection"),
-        context.req.param("id"),
-        await context.req.json().catch(() => null),
-        session.id,
       );
+      if (!target) return context.json({ error: "collection_not_found" }, 404);
+
+      const id = context.req.param("id");
+      const result =
+        target.kind === "auth"
+          ? await (async () => {
+              const input = parseAccountUpdateInput(body);
+              if (!input) return { status: "invalid" as const };
+              return updateAuthAccount(db, target, id, input, session.id);
+            })()
+          : await updateBaseRecord(db, target, id, body, session.id);
       switch (result.status) {
         case "updated":
           return context.json(result.record);
@@ -374,7 +418,7 @@ collectionRoutes.delete("/:collection/records/:id", async (context) => {
   try {
     const session = token ? await resolveAdminSession(db, token) : null;
     const result = session
-      ? await deleteBaseRecord(
+      ? await deleteCollectionRecord(
           db,
           context.req.param("collection"),
           context.req.param("id"),

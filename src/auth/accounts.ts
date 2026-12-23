@@ -1,12 +1,20 @@
-import type { AppliedCollection } from "../collections/catalog";
+import type {
+  AppliedCollection,
+  WritableRecordCollection,
+} from "../collections/catalog";
 import {
   projectCollectionRecord,
   type RecordColumns,
 } from "../collections/record-projection";
-import { parseNewRecordValues } from "../collections/record-values";
+import {
+  parseNewRecordValues,
+  parseRecordChanges,
+} from "../collections/record-values";
 import {
   type CreateRecordResult,
   insertCollectionRecord,
+  type UpdateRecordResult,
+  writeRecordUpdate,
 } from "../collections/write-records";
 import type { CollectionSchemaDatabase } from "../schema/apply-collection";
 import { visibleAuthFields } from "../schema/collection-definition";
@@ -29,6 +37,11 @@ export interface AccountCreateInput {
   fields: Record<string, unknown>;
 }
 
+export interface AccountUpdateInput {
+  credentials: { email?: string; password?: string };
+  fields: Record<string, unknown>;
+}
+
 export async function createAuthAccount(
   db: CollectionSchemaDatabase,
   applied: AppliedCollection,
@@ -45,6 +58,29 @@ export async function createAuthAccount(
     ["email", credentials.email],
     ["password_verifier", verifier],
   ]);
+}
+
+export async function updateAuthAccount(
+  db: CollectionSchemaDatabase,
+  target: WritableRecordCollection,
+  id: string,
+  { credentials, fields }: AccountUpdateInput,
+  sessionId: string,
+): Promise<UpdateRecordResult> {
+  if (target.kind !== "auth") return { status: "missing" };
+  const changes = parseRecordChanges(target.fields, fields);
+  if (!changes) return { status: "invalid" };
+
+  if (credentials.email !== undefined)
+    changes.push(["email", credentials.email]);
+  if (credentials.password !== undefined) {
+    changes.push([
+      "password_verifier",
+      await createPasswordVerifier(credentials.password),
+    ]);
+  }
+  if (changes.length === 0) return { status: "invalid" };
+  return writeRecordUpdate(db, target, id, changes, sessionId);
 }
 
 type AccountRecord = RecordColumns & Record<string, unknown>;

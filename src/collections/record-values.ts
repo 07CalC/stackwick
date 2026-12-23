@@ -1,7 +1,7 @@
 import type { FieldDefinition } from "../schema/collection-definition";
 
 export type StoredRecordValue = string | number | null;
-type RecordFieldValue = [name: string, value: StoredRecordValue];
+export type RecordFieldValue = [name: string, value: StoredRecordValue];
 
 function isRecordValue(
   type: FieldDefinition["type"],
@@ -53,10 +53,17 @@ export function parseNewRecordValues(
   );
 }
 
+export function parseRecordChanges(
+  fields: readonly FieldDefinition[],
+  input: unknown,
+): RecordFieldValue[] | null {
+  return parseRecordFields(fields, input, true);
+}
+
 export function parseRecordUpdate(
   fields: readonly FieldDefinition[],
   input: unknown,
 ): RecordFieldValue[] | null {
-  const changes = parseRecordFields(fields, input, true);
+  const changes = parseRecordChanges(fields, input);
   return changes?.length ? changes : null;
 }

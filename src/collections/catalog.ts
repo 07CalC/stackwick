@@ -1,7 +1,10 @@
 import type { CollectionSchemaDatabase } from "../schema/apply-collection";
 import {
   type CollectionDefinition,
+  type FieldDefinition,
+  isCatalogTableName,
   parseCollectionDefinition,
+  parseWritableRecordFields,
 } from "../schema/collection-definition";
 import { currentSchemaRevisionSql } from "../schema/revision";
 
@@ -15,6 +18,15 @@ export interface CatalogCollection {
 
 export interface AppliedCollection {
   collection: CollectionDefinition;
+  revision: string;
+}
+
+export interface WritableRecordCollection {
+  name: string;
+  kind: "base" | "auth";
+  isSystem: boolean;
+  fields: FieldDefinition[];
+  catalogFields: unknown[];
   revision: string;
 }
 
@@ -75,4 +87,27 @@ export async function readApplicationCollection(
   const collection = parseCollectionDefinition(definition);
   if (!collection) throw new Error("Invalid applied collection");
   return { collection, revision };
+}
+
+export async function readWritableRecordCollection(
+  db: Pick<CollectionSchemaDatabase, "prepare">,
+  name: string,
+): Promise<WritableRecordCollection | null> {
+  const {
+    revision,
+    collections: [catalog],
+  } = await readCollectionCatalog(db, name);
+  if (!catalog) return null;
+
+  const { name: table, kind, isSystem } = catalog;
+  if (!isCatalogTableName(table, isSystem))
+    throw new Error("Invalid applied collection name");
+  return {
+    name: table,
+    kind,
+    isSystem,
+    fields: parseWritableRecordFields(kind, catalog.fields),
+    catalogFields: catalog.fields,
+    revision,
+  };
 }

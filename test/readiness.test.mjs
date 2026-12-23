@@ -834,10 +834,10 @@ test("an admin can create a base record using its applied field definitions", as
       assert.equal(denied.status, 401);
       assert.equal(denied.headers.get("WWW-Authenticate"), "Bearer");
       const adminId = adminPage.items[0].id;
-      const unsupported = await remove("__admins", adminId);
-      assert.equal(unsupported.status, 404);
-      assert.deepEqual(await unsupported.json(), {
-        error: "collection_not_found",
+      const missingAdmin = await remove("__admins", "missing");
+      assert.equal(missingAdmin.status, 404);
+      assert.deepEqual(await missingAdmin.json(), {
+        error: "record_not_found",
       });
       assert.equal((await list("__admins", token, `/${adminId}`)).status, 200);
 
@@ -1740,6 +1740,358 @@ test("a portable schema imports atomically and preserves destination-only defini
       accounts: 0,
     },
   ]);
+});
+
+test("an admin updates and deletes every collection's records through one API", async (t) => {
+  const persist = await mkdtemp(join(tmpdir(), "stackwick-unified-records-"));
+  t.after(() => rm(persist, { recursive: true, force: true }));
+  await applyLocalMigrations(persist);
+
+  const secret = randomBytes(32).toString("base64url");
+  const firstPassword = randomBytes(24).toString("base64url");
+  const secondPassword = randomBytes(24).toString("base64url");
+  const secondUpdatedPassword = randomBytes(24).toString("base64url");
+  const memberPassword = randomBytes(24).toString("base64url");
+  const updatedMemberPassword = randomBytes(24).toString("base64url");
+  const otherMemberPassword = randomBytes(24).toString("base64url");
+  const worker = await startLocalWorker(persist, {
+    STACKWICK_SETUP_SECRET: { type: "secret_text", value: secret },
+  });
+  try {
+    const origin = await worker.url;
+    let token;
+    const send = (method, pathname, body, bearer) =>
+      worker.fetch(new URL(pathname, origin), {
+        method,
+        headers: {
+          ...(body !== undefined ? { "Content-Type": "application/json" } : {}),
+          ...(bearer ? { Authorization: `Bearer ${bearer}` } : {}),
+        },
+        body: body === undefined ? undefined : JSON.stringify(body),
+      });
+    const login = (collection, email, password) =>
+      send(
+        "POST",
+        `/api/collections/${collection}/auth-with-password`,
+        { email, password },
+        undefined,
+      );
+
+    assert.equal(
+      (
+        await send(
+          "POST",
+          "/api/collections/__admins/records",
+          {
+            name: "First Admin",
+            email: "first@example.test",
+            password: firstPassword,
+          },
+          secret,
+        )
+      ).status,
+      201,
+    );
+    const firstLogin = await login(
+      "__admins",
+      "first@example.test",
+      firstPassword,
+    );
+    assert.equal(firstLogin.status, 200);
+    ({ token } = await firstLogin.json());
+
+    const membersCollection = await send(
+      "POST",
+      "/api/collections",
+      {
+        id: "create-members",
+        parentRevision: "root",
+        name: "members",
+        kind: "auth",
+        fields: [
+          { name: "display_name", type: "text", required: true },
+          { name: "private_note", type: "text", hidden: true },
+        ],
+      },
+      token,
+    );
+    assert.equal(membersCollection.status, 201);
+
+    const memberResponse = await send(
+      "POST",
+      "/api/collections/members/records",
+      {
+        email: "member@example.test",
+        password: memberPassword,
+        display_name: "Pending Member",
+        private_note: "original",
+      },
+      token,
+    );
+    assert.equal(memberResponse.status, 201);
+    const member = await memberResponse.json();
+    const otherMemberResponse = await send(
+      "POST",
+      "/api/collections/members/records",
+      {
+        email: "other@example.test",
+        password: otherMemberPassword,
+        display_name: "Other Member",
+      },
+      token,
+    );
+    assert.equal(otherMemberResponse.status, 201);
+    const otherMember = await otherMemberResponse.json();
+    const memberPath = `/api/collections/members/records/${member.id}`;
+
+    assert.equal(
+      (await send("PATCH", memberPath, { display_name: "No access" }, secret))
+        .status,
+      401,
+    );
+    for (const invalid of [
+      {},
+      { display_name: 7 },
+      { email: "invalid" },
+      { password: "short" },
+      { password_verifier: "provided" },
+      { id: "custom" },
+    ]) {
+      const response = await send("PATCH", memberPath, invalid, token);
+      assert.equal(response.status, 400);
+      assert.deepEqual(await response.json(), { error: "invalid_record" });
+    }
+
+    const updatedResponse = await send(
+      "PATCH",
+      memberPath,
+      { display_name: "Updated Member", private_note: "changed" },
+      token,
+    );
+    assert.equal(updatedResponse.status, 200);
+    const updatedMember = await updatedResponse.json();
+    assert.deepEqual(updatedMember, {
+      id: member.id,
+      created_at: member.created_at,
+      updated_at: updatedMember.updated_at,
+      display_name: "Updated Member",
+    });
+    assert.ok(updatedMember.updated_at >= member.updated_at);
+
+    const credentialResponse = await send(
+      "PATCH",
+      memberPath,
+      {
+        email: "  Updated@Example.test ",
+        password: updatedMemberPassword,
+      },
+      token,
+    );
+    assert.equal(credentialResponse.status, 200);
+    const credentialsUpdated = await credentialResponse.json();
+    assert.equal(credentialsUpdated.id, member.id);
+    assert.equal(credentialsUpdated.display_name, "Updated Member");
+    assert.equal(Object.hasOwn(credentialsUpdated, "email"), false);
+    assert.equal(Object.hasOwn(credentialsUpdated, "private_note"), false);
+
+    assert.equal(
+      (await login("members", "member@example.test", memberPassword)).status,
+      401,
+    );
+    assert.equal(
+      (await login("members", "member@example.test", updatedMemberPassword))
+        .status,
+      401,
+    );
+    const memberLogin = await login(
+      "members",
+      "updated@example.test",
+      updatedMemberPassword,
+    );
+    assert.equal(memberLogin.status, 200);
+    const memberToken = (await memberLogin.json()).token;
+    const me = await send(
+      "GET",
+      "/api/collections/members/auth/me",
+      undefined,
+      memberToken,
+    );
+    assert.equal(me.status, 200);
+    assert.deepEqual(await me.json(), credentialsUpdated);
+
+    const conflict = await send(
+      "PATCH",
+      memberPath,
+      { email: "other@example.test" },
+      token,
+    );
+    assert.equal(conflict.status, 409);
+    assert.deepEqual(await conflict.json(), { error: "update_conflict" });
+
+    const missingMember = await send(
+      "PATCH",
+      "/api/collections/members/records/missing",
+      { display_name: "Missing" },
+      token,
+    );
+    assert.equal(missingMember.status, 404);
+    assert.deepEqual(await missingMember.json(), {
+      error: "record_not_found",
+    });
+    const missingCollection = await send(
+      "PATCH",
+      "/api/collections/missing/records/anything",
+      { name: "Missing" },
+      token,
+    );
+    assert.equal(missingCollection.status, 404);
+    assert.deepEqual(await missingCollection.json(), {
+      error: "collection_not_found",
+    });
+
+    const secondAdminResponse = await send(
+      "POST",
+      "/api/collections/__admins/records",
+      {
+        name: "Second Admin",
+        email: "second@example.test",
+        password: secondPassword,
+      },
+      token,
+    );
+    assert.equal(secondAdminResponse.status, 201);
+    const secondAdmin = await secondAdminResponse.json();
+    const secondAdminPath = `/api/collections/__admins/records/${secondAdmin.id}`;
+    for (const invalid of [{ name: null }, { email: "invalid" }]) {
+      assert.equal(
+        (await send("PATCH", secondAdminPath, invalid, token)).status,
+        400,
+      );
+    }
+    const adminUpdate = await send(
+      "PATCH",
+      secondAdminPath,
+      {
+        name: "Second Renamed",
+        email: "  SECOND@example.test ",
+        password: secondUpdatedPassword,
+      },
+      token,
+    );
+    assert.equal(adminUpdate.status, 200);
+    const renamedAdmin = await adminUpdate.json();
+    assert.deepEqual(renamedAdmin, {
+      id: secondAdmin.id,
+      created_at: secondAdmin.created_at,
+      updated_at: renamedAdmin.updated_at,
+      name: "Second Renamed",
+    });
+    assert.equal(
+      (await login("__admins", "second@example.test", secondPassword)).status,
+      401,
+    );
+    const secondLogin = await login(
+      "__admins",
+      "second@example.test",
+      secondUpdatedPassword,
+    );
+    assert.equal(secondLogin.status, 200);
+    const secondToken = (await secondLogin.json()).token;
+
+    const deletedMember = await send(
+      "DELETE",
+      `/api/collections/members/records/${otherMember.id}`,
+      undefined,
+      token,
+    );
+    assert.equal(deletedMember.status, 204);
+    assert.equal(await deletedMember.text(), "");
+    const repeatedDelete = await send(
+      "DELETE",
+      `/api/collections/members/records/${otherMember.id}`,
+      undefined,
+      token,
+    );
+    assert.equal(repeatedDelete.status, 404);
+    assert.deepEqual(await repeatedDelete.json(), {
+      error: "record_not_found",
+    });
+    assert.equal(
+      (
+        await send(
+          "DELETE",
+          `/api/collections/members/records/${otherMember.id}`,
+          undefined,
+          secret,
+        )
+      ).status,
+      401,
+    );
+    assert.equal(
+      (await login("members", "other@example.test", otherMemberPassword))
+        .status,
+      401,
+    );
+
+    const deletedAdmin = await send(
+      "DELETE",
+      secondAdminPath,
+      undefined,
+      token,
+    );
+    assert.equal(deletedAdmin.status, 204);
+    assert.equal(
+      (
+        await send(
+          "GET",
+          "/api/collections/__admins/auth/me",
+          undefined,
+          secondToken,
+        )
+      ).status,
+      401,
+    );
+    assert.equal(
+      (await send("GET", "/api/collections/__admins/auth/me", undefined, token))
+        .status,
+      200,
+    );
+    const missingAdmin = await send(
+      "DELETE",
+      "/api/collections/__admins/records/missing",
+      undefined,
+      token,
+    );
+    assert.equal(missingAdmin.status, 404);
+    assert.deepEqual(await missingAdmin.json(), {
+      error: "record_not_found",
+    });
+  } finally {
+    await worker.dispose();
+  }
+
+  const { stdout } = await run("wrangler", [
+    "d1",
+    "execute",
+    "DB",
+    "--local",
+    "--persist-to",
+    persist,
+    "--json",
+    "--command",
+    `SELECT email, password_verifier, private_note,
+       (SELECT count(*) FROM members) AS members,
+       (SELECT count(*) FROM __admins) AS admins
+     FROM members`,
+  ]);
+  const [stored] = JSON.parse(stdout)[0].results;
+  assert.equal(stored.email, "updated@example.test");
+  assert.equal(stored.private_note, "changed");
+  assert.equal(stored.members, 1);
+  assert.equal(stored.admins, 1);
+  assert.ok(
+    await verifyPassword(updatedMemberPassword, stored.password_verifier),
+  );
 });
 
 test("readiness requires an explicitly bootstrapped D1 database", async (t) => {

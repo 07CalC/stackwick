@@ -2,7 +2,11 @@ import { liveAdminSessions } from "../auth/admins";
 import type { CollectionSchemaDatabase } from "../schema/apply-collection";
 import type { FieldDefinition } from "../schema/collection-definition";
 import { currentSchemaRevisionSql } from "../schema/revision";
-import { type AppliedCollection, readApplicationCollection } from "./catalog";
+import {
+  type AppliedCollection,
+  readWritableRecordCollection,
+  type WritableRecordCollection,
+} from "./catalog";
 import {
   projectCollectionRecord,
   type RecordColumns,
@@ -10,6 +14,7 @@ import {
 import {
   parseNewRecordValues,
   parseRecordUpdate,
+  type RecordFieldValue,
   type StoredRecordValue,
 } from "./record-values";
 
@@ -18,7 +23,7 @@ type RecordWriteFailure = "missing" | "invalid" | "unauthorized" | "conflict";
 type RecordTargetFailure = "record_missing" | "unauthorized" | "conflict";
 export type CreateRecordResult =
   { status: "created"; record: BaseRecord } | { status: RecordWriteFailure };
-type UpdateRecordResult =
+export type UpdateRecordResult =
   | { status: "updated"; record: BaseRecord }
   | { status: RecordWriteFailure | "record_missing" };
 type DeleteRecordResult = "deleted" | "missing" | RecordTargetFailure;
@@ -40,14 +45,6 @@ function isUniqueConflict(error: unknown): boolean {
     error instanceof Error &&
     error.message.includes("UNIQUE constraint failed:")
   );
-}
-
-async function readBaseRecordCollection(
-  db: CollectionSchemaDatabase,
-  collectionName: string,
-) {
-  const applied = await readApplicationCollection(db, collectionName);
-  return applied?.collection.kind === "base" ? applied : null;
 }
 
 export async function createBaseRecord(
@@ -123,18 +120,27 @@ export async function insertCollectionRecord(
 
 export async function updateBaseRecord(
   db: CollectionSchemaDatabase,
-  collectionName: string,
+  target: WritableRecordCollection,
   id: string,
   input: unknown,
   sessionId: string,
 ): Promise<UpdateRecordResult> {
-  const applied = await readBaseRecordCollection(db, collectionName);
-  if (!applied) return { status: "missing" };
-
-  const { collection, revision } = applied;
-  const changes = parseRecordUpdate(collection.fields, input);
+  if (target.kind !== "base") return { status: "missing" };
+  const changes = parseRecordUpdate(target.fields, input);
   if (!changes) return { status: "invalid" };
+  return writeRecordUpdate(db, target, id, changes, sessionId);
+}
 
+export async function writeRecordUpdate(
+  db: CollectionSchemaDatabase,
+  target: WritableRecordCollection,
+  id: string,
+  changes: readonly RecordFieldValue[],
+  sessionId: string,
+): Promise<UpdateRecordResult> {
+  if (changes.length === 0) return { status: "invalid" };
+
+  const { name: table, fields, catalogFields, revision } = target;
   const columns = changes.map(([name]) => `"${name}"`).join(", ");
   const values = changes.map(([, value]) => value);
   // Use one JSON binding even when the patch updates a wide table.
@@ -143,16 +149,16 @@ export async function updateBaseRecord(
   );
 
   try {
-    const result = await writeBaseRecordById<BaseRecord>(
+    const result = await writeRecordById<BaseRecord>(
       db,
       db
         .prepare(`
-          UPDATE "${collection.name}"
+          UPDATE "${table}"
           SET updated_at = ?, (${columns}) = (
             SELECT ${projectedValues.join(", ")} FROM (SELECT ? AS input_json)
           )
           WHERE id = ? AND ${currentSchemaRevisionSql} = ? AND ${liveSessionSql}
-          RETURNING ${returningColumns(collection.fields)}
+          RETURNING ${returningColumns(fields)}
         `)
         .bind(
           new Date().toISOString(),
@@ -167,7 +173,7 @@ export async function updateBaseRecord(
     if (typeof result === "string") return { status: result };
     return {
       status: "updated",
-      record: projectCollectionRecord(collection.fields, result),
+      record: projectCollectionRecord(catalogFields, result),
     };
   } catch (error) {
     if (isUniqueConflict(error)) return { status: "conflict" };
@@ -175,21 +181,21 @@ export async function updateBaseRecord(
   }
 }
 
-export async function deleteBaseRecord(
+export async function deleteCollectionRecord(
   db: CollectionSchemaDatabase,
   collectionName: string,
   id: string,
   sessionId: string,
 ): Promise<DeleteRecordResult> {
-  const applied = await readBaseRecordCollection(db, collectionName);
-  if (!applied) return "missing";
+  const target = await readWritableRecordCollection(db, collectionName);
+  if (!target) return "missing";
 
-  const { collection, revision } = applied;
-  const result = await writeBaseRecordById<{ id: string }>(
+  const { name: table, revision } = target;
+  const result = await writeRecordById<{ id: string }>(
     db,
     db
       .prepare(`
-        DELETE FROM "${collection.name}"
+        DELETE FROM "${table}"
         WHERE id = ? AND ${currentSchemaRevisionSql} = ? AND ${liveSessionSql}
         RETURNING id
       `)
@@ -200,7 +206,7 @@ export async function deleteBaseRecord(
   return typeof result === "string" ? result : "deleted";
 }
 
-async function writeBaseRecordById<Row extends { id: string }>(
+async function writeRecordById<Row extends { id: string }>(
   db: CollectionSchemaDatabase,
   statement: ReturnType<CollectionSchemaDatabase["prepare"]>,
   revision: string,
