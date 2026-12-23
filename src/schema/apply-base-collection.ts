@@ -1,11 +1,14 @@
 import { type AdminDatabase, liveAdminSessions } from "../auth/admins";
+import { readCollectionCatalog } from "../collections/catalog";
 import {
   type BaseCollectionSchema,
   compileBaseCollection,
   compileBaseCollectionUpdate,
   parseBaseCollectionCreate,
+  type SchemaApplyIdentity,
 } from "./base-collection";
 import { currentSchemaRevisionSql } from "./revision";
+import type { BaseCollectionSnapshotImport } from "./snapshot";
 
 interface SchemaStatement {
   first<T>(): Promise<T | null>;
@@ -23,16 +26,15 @@ type SchemaConflict = "unauthorized" | "conflict";
 interface SchemaWrites {
   statements: SchemaStatement[];
   newObjects: string[];
-  newCollection?: string;
+  newCollections: string[];
 }
 
-export async function applyBaseCollection(
+function createCollectionWrites(
   db: CollectionSchemaDatabase,
   collection: BaseCollectionSchema,
-  sessionId: string,
-): Promise<"created" | SchemaConflict> {
+): SchemaWrites {
   const { name, kind, fields, indexes } = collection;
-  const result = await applySchemaWrites(db, collection, sessionId, {
+  return {
     statements: [
       ...compileBaseCollection(collection).map((sql) => db.prepare(sql)),
       db
@@ -43,8 +45,41 @@ export async function applyBaseCollection(
         .bind(name, kind, JSON.stringify(fields), JSON.stringify(indexes)),
     ],
     newObjects: [name, ...indexes.map((index) => index.name)],
-    newCollection: name,
-  });
+    newCollections: [name],
+  };
+}
+
+function updateCollectionWrites(
+  db: CollectionSchemaDatabase,
+  update: NonNullable<ReturnType<typeof compileBaseCollectionUpdate>>,
+): SchemaWrites {
+  const { name, fields, indexes } = update.collection;
+  return {
+    statements: [
+      ...update.statements.map((sql) => db.prepare(sql)),
+      db
+        .prepare(`
+        UPDATE __collections SET fields = ?, indexes = ?
+        WHERE name = ? AND kind = 'base' AND is_system = 0
+      `)
+        .bind(JSON.stringify(fields), JSON.stringify(indexes), name),
+    ],
+    newObjects: update.indexNames,
+    newCollections: [],
+  };
+}
+
+export async function applyBaseCollection(
+  db: CollectionSchemaDatabase,
+  collection: BaseCollectionSchema,
+  sessionId: string,
+): Promise<"created" | SchemaConflict> {
+  const result = await applySchemaWrites(
+    db,
+    collection,
+    sessionId,
+    createCollectionWrites(db, collection),
+  );
   return result === "applied" ? "created" : result;
 }
 
@@ -89,29 +124,88 @@ export async function updateBaseCollection(
   const update = compileBaseCollectionUpdate(applied, desired);
   if (!update) return { status: "invalid" };
 
-  const { fields, indexes } = update.collection;
-  const result = await applySchemaWrites(db, desired, sessionId, {
-    statements: [
-      ...update.statements.map((sql) => db.prepare(sql)),
-      db
-        .prepare(`
-        UPDATE __collections SET fields = ?, indexes = ?
-        WHERE name = ? AND kind = 'base' AND is_system = 0
-      `)
-        .bind(JSON.stringify(fields), JSON.stringify(indexes), desired.name),
-    ],
-    newObjects: update.indexNames,
-  });
+  const result = await applySchemaWrites(
+    db,
+    desired,
+    sessionId,
+    updateCollectionWrites(db, update),
+  );
   return result === "applied"
     ? { status: "updated", collection: update.collection }
     : { status: result };
 }
 
+type ImportResult =
+  | { status: "complete"; revision: string; applied: boolean }
+  | { status: SchemaConflict };
+
+export async function importBaseCollectionSnapshot(
+  db: CollectionSchemaDatabase,
+  input: BaseCollectionSnapshotImport,
+  sessionId: string,
+): Promise<ImportResult> {
+  const catalog = await readCollectionCatalog(db);
+  const state = await db
+    .prepare(`
+    SELECT ${currentSchemaRevisionSql} AS revision,
+      EXISTS (SELECT 1 FROM __migrations WHERE id = ?) AS reused
+  `)
+    .bind(input.id)
+    .first<{ revision: string; reused: number }>();
+  if (!state) throw new Error("Schema state is unavailable");
+  if (
+    state.reused ||
+    state.revision !== input.parentRevision ||
+    catalog.revision !== input.parentRevision
+  )
+    return { status: "conflict" };
+
+  const existing = new Map(
+    catalog.collections.map((entry) => [entry.name, entry]),
+  );
+  const writes: SchemaWrites = {
+    statements: [],
+    newObjects: [],
+    newCollections: [],
+  };
+  for (const desired of input.collections) {
+    const entry = existing.get(desired.name);
+    let collectionWrites: SchemaWrites;
+    if (!entry) {
+      collectionWrites = createCollectionWrites(db, desired);
+    } else {
+      if (entry.isSystem || entry.kind !== desired.kind)
+        return { status: "conflict" };
+      const applied = parseBaseCollectionCreate({
+        ...desired,
+        fields: entry.fields,
+        indexes: entry.indexes,
+      });
+      if (!applied) throw new Error("Invalid applied collection");
+      const update = compileBaseCollectionUpdate(applied, desired, "snapshot");
+      if (!update) return { status: "conflict" };
+      if (update.statements.length === 0) continue;
+      collectionWrites = updateCollectionWrites(db, update);
+    }
+    writes.statements.push(...collectionWrites.statements);
+    writes.newObjects.push(...collectionWrites.newObjects);
+    writes.newCollections.push(...collectionWrites.newCollections);
+  }
+  if (writes.statements.length === 0) {
+    return { status: "complete", revision: catalog.revision, applied: false };
+  }
+
+  const result = await applySchemaWrites(db, input, sessionId, writes);
+  return result === "applied"
+    ? { status: "complete", revision: input.id, applied: true }
+    : { status: result };
+}
+
 async function applySchemaWrites(
   db: CollectionSchemaDatabase,
-  { id, parentRevision }: Pick<BaseCollectionSchema, "id" | "parentRevision">,
+  { id, parentRevision }: SchemaApplyIdentity,
   sessionId: string,
-  { statements, newObjects, newCollection }: SchemaWrites,
+  { statements, newObjects, newCollections }: SchemaWrites,
 ): Promise<"applied" | SchemaConflict> {
   try {
     await db.batch([
@@ -134,14 +228,21 @@ async function applySchemaWrites(
         EXISTS (${liveAdminSessions} AND sessions.id = ?) AS authorized,
         ${currentSchemaRevisionSql} AS revision,
         EXISTS (SELECT 1 FROM __migrations WHERE id = ?) AS reused,
-        (EXISTS (SELECT 1 FROM __collections WHERE name = ?)
+        (EXISTS (
+            SELECT 1 FROM __collections WHERE name IN (SELECT value FROM json_each(?))
+          )
           OR EXISTS (
             SELECT 1 FROM sqlite_schema
             WHERE type IN ('table', 'view', 'index')
               AND lower(name) IN (SELECT value FROM json_each(?))
           )) AS taken
     `)
-      .bind(sessionId, id, newCollection ?? null, JSON.stringify(newObjects))
+      .bind(
+        sessionId,
+        id,
+        JSON.stringify(newCollections),
+        JSON.stringify(newObjects),
+      )
       .first<{
         authorized: number;
         revision: string;

@@ -53,6 +53,12 @@ Each definition includes `name`, `kind`, `fields`, `indexes`, and the boolean `i
 
 `GET /api/collections?format=snapshot` requires a live admin session and returns JSON with `version: 1` and a `collections` array. Each entry contains `name`, `kind`, `fields`, and `indexes`. Only application collections are included, ordered by name. The snapshot is portable and contains schema definitions only. An instance with only system collections exports an empty array.
 
+### Import a schema snapshot
+
+`POST /api/collections?format=snapshot` requires a live admin session. Send an apply `id`, the destination `parentRevision`, and the exported JSON object as `snapshot`. The request body limit is 1 MiB. The current implementation supports base collection definitions.
+
+The Worker creates missing collections and adds compatible nullable fields and indexes to existing ones in one atomic save. Existing records and destination-only definitions are preserved. The response is `200` with `{ revision, applied: true }` after a write, or `{ revision, applied: false }` if the snapshot requires no changes. An unchanged import leaves the revision intact and uses no ledger entry. Invalid snapshots yield `400`. Conflicting definitions, stale revisions, and reused apply IDs yield `409`.
+
 ### Create a base collection
 
 `POST /api/collections` requires an admin session and takes:

@@ -623,6 +623,214 @@ test("a schema save adds fields and indexes without changing existing records", 
   ]);
 });
 
+test("a portable schema imports atomically and preserves destination-only definitions", async (t) => {
+  const secret = randomBytes(32).toString("base64url");
+  const credentials = {
+    email: "importer@example.test",
+    password: randomBytes(24).toString("base64url"),
+  };
+  const path = "/api/collections";
+  const snapshotPath = `${path}?format=snapshot`;
+
+  async function withAdmin(check) {
+    const persist = await mkdtemp(join(tmpdir(), "stackwick-snapshot-"));
+    t.after(() => rm(persist, { recursive: true, force: true }));
+    await applyLocalMigrations(persist);
+    const worker = await startLocalWorker(persist, {
+      STACKWICK_SETUP_SECRET: { type: "secret_text", value: secret },
+    });
+    try {
+      const origin = await worker.url;
+      const send = (method, pathname, body, token) =>
+        worker.fetch(new URL(pathname, origin), {
+          method,
+          headers: {
+            ...(body ? { "Content-Type": "application/json" } : {}),
+            ...(token ? { Authorization: `Bearer ${token}` } : {}),
+          },
+          body: body ? JSON.stringify(body) : undefined,
+        });
+      assert.equal(
+        (
+          await send(
+            "POST",
+            `${path}/__admins/records`,
+            {
+              ...credentials,
+              name: "Importer",
+            },
+            secret,
+          )
+        ).status,
+        201,
+      );
+      const login = await send(
+        "POST",
+        `${path}/__admins/auth/login`,
+        credentials,
+      );
+      assert.equal(login.status, 200);
+      const { token } = await login.json();
+      return await check((method, pathname, body, bearer = token) =>
+        send(method, pathname, body, bearer),
+      );
+    } finally {
+      await worker.dispose();
+    }
+  }
+
+  const snapshot = await withAdmin(async (send) => {
+    assert.equal(
+      (
+        await send("POST", path, {
+          id: "notes-source",
+          parentRevision: "root",
+          name: "notes",
+          kind: "base",
+          fields: [{ name: "title", type: "text", required: true }],
+        })
+      ).status,
+      201,
+    );
+    const response = await send("GET", snapshotPath);
+    assert.equal(response.status, 200);
+    return response.json();
+  });
+
+  await withAdmin(async (send) => {
+    const initial = { id: "import-notes", parentRevision: "root", snapshot };
+    assert.equal(
+      (await send("POST", snapshotPath, initial, secret)).status,
+      401,
+    );
+    assert.equal(
+      (
+        await send("POST", snapshotPath, {
+          ...initial,
+          snapshot: { ...snapshot, version: 2 },
+        })
+      ).status,
+      400,
+    );
+    assert.equal(
+      (
+        await send("POST", snapshotPath, {
+          ...initial,
+          snapshot: {
+            ...snapshot,
+            collections: [...snapshot.collections, ...snapshot.collections],
+          },
+        })
+      ).status,
+      400,
+    );
+    const imported = await send("POST", snapshotPath, initial);
+    assert.equal(imported.status, 200);
+    assert.deepEqual(await imported.json(), {
+      revision: initial.id,
+      applied: true,
+    });
+    assert.deepEqual(await (await send("GET", snapshotPath)).json(), snapshot);
+    assert.equal((await send("POST", snapshotPath, initial)).status, 409);
+
+    const notes = snapshot.collections[0];
+    const localField = {
+      name: "local_note",
+      type: "text",
+      required: false,
+      public: false,
+    };
+    const localIndex = {
+      name: "idx_local_note",
+      fields: ["local_note"],
+      unique: false,
+    };
+    assert.equal(
+      (
+        await send("PATCH", `${path}/notes`, {
+          id: "add-local",
+          parentRevision: initial.id,
+          fields: [...notes.fields, localField],
+          indexes: [localIndex],
+        })
+      ).status,
+      200,
+    );
+
+    const extendedNotes = {
+      ...notes,
+      fields: [
+        ...notes.fields,
+        { name: "body", type: "text", required: false, public: false },
+      ],
+    };
+    const tags = { name: "tags", kind: "base", fields: [], indexes: [] };
+    const update = {
+      id: "import-more",
+      parentRevision: "add-local",
+      snapshot: { version: 1, collections: [extendedNotes, tags] },
+    };
+    const before = await (await send("GET", snapshotPath)).json();
+    assert.equal(
+      (
+        await send("POST", snapshotPath, {
+          ...update,
+          parentRevision: initial.id,
+        })
+      ).status,
+      409,
+    );
+    assert.equal(
+      (
+        await send("POST", snapshotPath, {
+          ...update,
+          snapshot: {
+            version: 1,
+            collections: [
+              extendedNotes,
+              {
+                ...tags,
+                indexes: [{ ...localIndex, fields: ["id"] }],
+              },
+            ],
+          },
+        })
+      ).status,
+      409,
+    );
+    assert.deepEqual(await (await send("GET", snapshotPath)).json(), before);
+    assert.equal((await send("GET", `${path}/tags`)).status, 404);
+
+    const applied = await send("POST", snapshotPath, update);
+    assert.equal(applied.status, 200);
+    assert.deepEqual(await applied.json(), {
+      revision: update.id,
+      applied: true,
+    });
+    assert.deepEqual(await (await send("GET", snapshotPath)).json(), {
+      version: 1,
+      collections: [
+        {
+          ...extendedNotes,
+          fields: [...notes.fields, localField, extendedNotes.fields[1]],
+          indexes: [localIndex],
+        },
+        tags,
+      ],
+    });
+    const unchanged = await send("POST", snapshotPath, {
+      ...update,
+      id: "unchanged",
+      parentRevision: update.id,
+    });
+    assert.equal(unchanged.status, 200);
+    assert.deepEqual(await unchanged.json(), {
+      revision: update.id,
+      applied: false,
+    });
+  });
+});
+
 test("readiness requires an explicitly bootstrapped D1 database", async (t) => {
   const persist = await mkdtemp(join(tmpdir(), "stackwick-d1-"));
   t.after(() => rm(persist, { recursive: true, force: true }));

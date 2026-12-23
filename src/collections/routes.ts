@@ -13,13 +13,17 @@ import {
 import {
   applyBaseCollection,
   type CollectionSchemaDatabase,
+  importBaseCollectionSnapshot,
   updateBaseCollection,
 } from "../schema/apply-base-collection";
 import {
   parseBaseCollectionCreate,
   parseBaseCollectionUpdate,
 } from "../schema/base-collection";
-import { createSchemaSnapshot } from "../schema/snapshot";
+import {
+  createSchemaSnapshot,
+  parseBaseCollectionSnapshotImport,
+} from "../schema/snapshot";
 import { readCollectionCatalog } from "./catalog";
 import { projectCollectionRecord } from "./record-projection";
 
@@ -102,40 +106,71 @@ collectionRoutes.get("/:collection?", async (context) => {
   }
 });
 
-collectionRoutes.post("/", bodyLimit({ maxSize: 8192 }), async (context) => {
-  context.header("Cache-Control", "no-store");
-  const token = readBearerToken(context.req.header("Authorization"));
-  try {
-    const session = token
-      ? await resolveAdminSession(context.env.DB, token)
-      : null;
-    if (!session) {
-      context.header("WWW-Authenticate", "Bearer");
-      return context.json({ error: "unauthorized" }, 401);
-    }
+const limitCreateBody = bodyLimit({ maxSize: 8192 });
+const limitSnapshotBody = bodyLimit({ maxSize: 1024 * 1024 });
 
-    const collection = parseBaseCollectionCreate(
-      await context.req.json().catch(() => null),
-    );
-    if (!collection) return context.json({ error: "invalid_collection" }, 400);
+collectionRoutes.post(
+  "/",
+  (context, next) =>
+    context.req.query("format") === "snapshot"
+      ? limitSnapshotBody(context, next)
+      : limitCreateBody(context, next),
+  async (context) => {
+    context.header("Cache-Control", "no-store");
+    const token = readBearerToken(context.req.header("Authorization"));
+    try {
+      const session = token
+        ? await resolveAdminSession(context.env.DB, token)
+        : null;
+      if (!session) {
+        context.header("WWW-Authenticate", "Bearer");
+        return context.json({ error: "unauthorized" }, 401);
+      }
 
-    const result = await applyBaseCollection(
-      context.env.DB,
-      collection,
-      session.id,
-    );
-    if (result === "conflict")
-      return context.json({ error: "schema_conflict" }, 409);
-    if (result === "unauthorized") {
-      context.header("WWW-Authenticate", "Bearer");
-      return context.json({ error: "unauthorized" }, 401);
+      const body: unknown = await context.req.json().catch(() => null);
+      if (context.req.query("format") === "snapshot") {
+        const snapshot = parseBaseCollectionSnapshotImport(body);
+        if (!snapshot) return context.json({ error: "invalid_snapshot" }, 400);
+        const result = await importBaseCollectionSnapshot(
+          context.env.DB,
+          snapshot,
+          session.id,
+        );
+        if (result.status === "complete") {
+          return context.json({
+            revision: result.revision,
+            applied: result.applied,
+          });
+        }
+        if (result.status === "unauthorized") {
+          context.header("WWW-Authenticate", "Bearer");
+          return context.json({ error: "unauthorized" }, 401);
+        }
+        return context.json({ error: "schema_conflict" }, 409);
+      }
+
+      const collection = parseBaseCollectionCreate(body);
+      if (!collection)
+        return context.json({ error: "invalid_collection" }, 400);
+
+      const result = await applyBaseCollection(
+        context.env.DB,
+        collection,
+        session.id,
+      );
+      if (result === "conflict")
+        return context.json({ error: "schema_conflict" }, 409);
+      if (result === "unauthorized") {
+        context.header("WWW-Authenticate", "Bearer");
+        return context.json({ error: "unauthorized" }, 401);
+      }
+      const { id, parentRevision: _parentRevision, ...definition } = collection;
+      return context.json({ collection: definition, revision: id }, 201);
+    } catch {
+      return context.json({ error: "schema_unavailable" }, 503);
     }
-    const { id, parentRevision: _parentRevision, ...definition } = collection;
-    return context.json({ collection: definition, revision: id }, 201);
-  } catch {
-    return context.json({ error: "schema_unavailable" }, 503);
-  }
-});
+  },
+);
 
 collectionRoutes.patch(
   "/:collection",

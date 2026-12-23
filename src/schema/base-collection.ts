@@ -20,9 +20,7 @@ interface IndexDefinition {
   unique: boolean;
 }
 
-export interface BaseCollectionSchema {
-  id: string;
-  parentRevision: string;
+export interface BaseCollectionSchema extends SchemaApplyIdentity {
   name: string;
   kind: "base";
   fields: FieldDefinition[];
@@ -31,7 +29,7 @@ export interface BaseCollectionSchema {
 
 const builtInFields = ["id", "created_at", "updated_at"];
 
-function hasOnlyKeys(
+export function hasOnlyKeys(
   input: unknown,
   keys: string[],
 ): input is Record<string, unknown> {
@@ -43,6 +41,27 @@ function hasOnlyKeys(
   );
 }
 
+export interface SchemaApplyIdentity {
+  id: string;
+  parentRevision: string;
+}
+
+export function parseSchemaApplyIdentity({
+  id,
+  parentRevision,
+}: Record<string, unknown>): SchemaApplyIdentity | null {
+  if (
+    typeof id !== "string" ||
+    id === "root" ||
+    !/^[A-Za-z0-9_-]+$/.test(id) ||
+    typeof parentRevision !== "string" ||
+    !/^[A-Za-z0-9_-]+$/.test(parentRevision)
+  ) {
+    return null;
+  }
+  return { id, parentRevision };
+}
+
 function isSchemaName(value: unknown): value is string {
   return (
     typeof value === "string" &&
@@ -50,10 +69,6 @@ function isSchemaName(value: unknown): value is string {
     !value.startsWith("sqlite_") &&
     value !== "d1_migrations"
   );
-}
-
-function isRevision(value: unknown): value is string {
-  return typeof value === "string" && /^[A-Za-z0-9_-]+$/.test(value);
 }
 
 function parseField(input: unknown): FieldDefinition | null {
@@ -110,11 +125,10 @@ export function parseBaseCollectionCreate(
   ) {
     return null;
   }
-  const { id, parentRevision, name, kind, fields = [], indexes = [] } = input;
+  const identity = parseSchemaApplyIdentity(input);
+  const { name, kind, fields = [], indexes = [] } = input;
   if (
-    !isRevision(id) ||
-    id === "root" ||
-    !isRevision(parentRevision) ||
+    !identity ||
     !isSchemaName(name) ||
     kind !== "base" ||
     !Array.isArray(fields) ||
@@ -141,8 +155,7 @@ export function parseBaseCollectionCreate(
     parsedIndexes.push(index);
   }
   return {
-    id,
-    parentRevision,
+    ...identity,
     name,
     kind,
     fields: parsedFields,
@@ -194,6 +207,7 @@ export function compileBaseCollection(
 function findAdditions<T extends { name: string }>(
   current: T[],
   desired: T[],
+  preserveUnmentioned: boolean,
 ): T[] | null {
   const existing = new Map(current.map((entry) => [entry.name, entry]));
   const additions: T[] = [];
@@ -206,24 +220,34 @@ function findAdditions<T extends { name: string }>(
       existing.delete(entry.name);
     }
   }
-  return existing.size === 0 ? additions : null;
+  return preserveUnmentioned || existing.size === 0 ? additions : null;
 }
 
 export function compileBaseCollectionUpdate(
   current: BaseCollectionSchema,
   desired: BaseCollectionSchema,
+  mode: "edit" | "snapshot" = "edit",
 ): {
   collection: BaseCollectionSchema;
   statements: string[];
   indexNames: string[];
 } | null {
-  const fields = findAdditions(current.fields, desired.fields);
-  const indexes = findAdditions(current.indexes, desired.indexes);
+  const preserveUnmentioned = mode === "snapshot";
+  const fields = findAdditions(
+    current.fields,
+    desired.fields,
+    preserveUnmentioned,
+  );
+  const indexes = findAdditions(
+    current.indexes,
+    desired.indexes,
+    preserveUnmentioned,
+  );
   if (
     !fields ||
     !indexes ||
     fields.some((field) => field.required) ||
-    fields.length + indexes.length === 0
+    (!preserveUnmentioned && fields.length + indexes.length === 0)
   )
     return null;
 

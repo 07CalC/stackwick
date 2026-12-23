@@ -100,3 +100,33 @@ test("schema updates derive only compatible additions from the full definition",
     assert.equal(compileBaseCollectionUpdate(current, incompatible), null);
   }
 });
+
+test("snapshot changes preserve unmentioned fields and indexes", () => {
+  const current = parseBaseCollectionCreate(request);
+  const desired = parseBaseCollectionCreate({
+    ...request,
+    fields: [{ name: "details", type: "text" }],
+    indexes: [],
+  });
+  assert.ok(current);
+  assert.ok(desired);
+  const update = compileBaseCollectionUpdate(current, desired, "snapshot");
+  assert.deepEqual(update?.statements, [
+    'ALTER TABLE "tasks" ADD COLUMN "details" TEXT',
+  ]);
+  assert.deepEqual(update?.collection.fields, [
+    ...current.fields,
+    ...desired.fields,
+  ]);
+  assert.deepEqual(update?.collection.indexes, current.indexes);
+  const conflicting = parseBaseCollectionCreate({
+    ...request,
+    fields: [{ name: "title", type: "integer" }],
+    indexes: [],
+  });
+  assert.ok(conflicting);
+  assert.equal(
+    compileBaseCollectionUpdate(current, conflicting, "snapshot"),
+    null,
+  );
+});
