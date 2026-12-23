@@ -55,14 +55,38 @@ export async function loginAdmin(
 }
 
 // Use the same live-account and session predicates at lookup and at the write.
-const liveAdminSessions = `
-  SELECT sessions.id
+const liveAdminSessionRows = `
   FROM __sessions AS sessions
   JOIN __admins AS admins ON admins.id = sessions.record_id
+  JOIN __collections AS collection ON collection.name = sessions.collection_name
   WHERE sessions.collection_name = '__admins' AND sessions.revoked_at IS NULL
     AND sessions.expires_at > unixepoch()
+    AND collection.kind = 'auth' AND collection.is_system = 1
 `;
+const liveAdminSessions = `SELECT sessions.id ${liveAdminSessionRows}`;
 const sessionTokenPattern = /^[\w-]{43}$/;
+
+interface AdminIdentity {
+  id: string;
+  created_at: string;
+  updated_at: string;
+  email: string;
+  fields: string;
+}
+
+export async function readAdminIdentity(
+  db: AdminDatabase,
+  token: string,
+): Promise<AdminIdentity | null> {
+  if (!sessionTokenPattern.test(token)) return null;
+  return db
+    .prepare(`
+      SELECT admins.id, admins.created_at, admins.updated_at, admins.email, collection.fields
+      ${liveAdminSessionRows} AND sessions.token_verifier = ?
+    `)
+    .bind(tokenVerifier(token))
+    .first<AdminIdentity>();
+}
 
 export async function resolveAdminSession(
   db: AdminDatabase,

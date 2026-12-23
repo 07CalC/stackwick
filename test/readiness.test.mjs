@@ -158,7 +158,7 @@ test("collection record creation requires first-admin setup or a live admin sess
   );
 });
 
-test("logout revokes only the current admin session", async (t) => {
+test("admin me returns the session's public record and respects logout", async (t) => {
   const persist = await mkdtemp(join(tmpdir(), "stackwick-logout-"));
   t.after(() => rm(persist, { recursive: true, force: true }));
   await applyLocalMigrations(persist);
@@ -189,11 +189,32 @@ test("logout revokes only the current admin session", async (t) => {
   const first = await firstLogin.json();
   const second = await secondLogin.json();
 
+  const me = (token) =>
+    worker.fetch(new URL("/api/collections/__admins/auth/me", origin), {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+  assert.equal((await me(secret)).status, 401);
+  const profile = await me(first.token);
+  assert.equal(profile.status, 200);
+  assert.equal(profile.headers.get("Cache-Control"), "no-store");
+  const record = await profile.json();
+  assert.deepEqual(Object.keys(record).sort(), [
+    "created_at",
+    "id",
+    "updated_at",
+  ]);
+  assert.match(record.id, /^[a-f0-9-]{36}$/);
+  assert.ok(Number.isFinite(Date.parse(record.created_at)));
+  assert.equal(record.created_at, record.updated_at);
+  assert.deepEqual(await (await me(second.token)).json(), record);
+
   assert.equal((await post("auth/logout", secret)).status, 401);
   const logout = await post("auth/logout", first.token);
   assert.equal(logout.status, 204);
   assert.equal(await logout.text(), "");
   assert.equal((await post("auth/logout", first.token)).status, 401);
+  assert.equal((await me(first.token)).status, 401);
+  assert.deepEqual(await (await me(second.token)).json(), record);
 
   const newAdmin = { email: "second@example.test", password };
   assert.equal((await post("records", first.token, newAdmin)).status, 401);

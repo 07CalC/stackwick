@@ -7,8 +7,10 @@ import {
   loginAdmin,
   logoutAdmin,
   matchesSetupSecret,
+  readAdminIdentity,
   resolveAdminSession,
 } from "../auth/admins";
+import { projectCollectionRecord } from "./record-projection";
 
 export type CollectionBindings = {
   DB: AdminDatabase;
@@ -115,6 +117,28 @@ collectionRoutes.post(
     }
   },
 );
+
+collectionRoutes.get("/:collection/auth/me", async (context) => {
+  context.header("Cache-Control", "no-store");
+  if (context.req.param("collection") !== "__admins") {
+    return context.json({ error: "collection_not_found" }, 404);
+  }
+
+  const token = readBearerToken(context.req.header("Authorization"));
+  try {
+    const identity = token
+      ? await readAdminIdentity(context.env.DB, token)
+      : null;
+    if (identity) {
+      const { fields, ...record } = identity;
+      return context.json(projectCollectionRecord(fields, record));
+    }
+    context.header("WWW-Authenticate", "Bearer");
+    return context.json({ error: "unauthorized" }, 401);
+  } catch {
+    return context.json({ error: "identity_unavailable" }, 503);
+  }
+});
 
 collectionRoutes.post("/:collection/auth/logout", async (context) => {
   context.header("Cache-Control", "no-store");
