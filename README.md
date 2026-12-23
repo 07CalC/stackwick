@@ -10,7 +10,7 @@ The v0.1 design puts a collection API and a same-origin operator dashboard behin
 
 - **Collections.** Base collections store application data. Auth collections store accounts and support email/password login, `me`, and server-side logout. Each collection has a typed schema and uses the same record API for list, view, create, update, and delete.
 - **Administration.** Accounts in the system auth collection `__admins` have superuser access. Admins manage collection records, create accounts and other admins, and inspect and revoke sessions. The dashboard uses the same API as other clients.
-- **Schema changes.** Admins can create collections, add nullable fields, and add indexes through the dashboard’s interactive schema view. Saving validates and applies the changes in one request. The catalog and migration history can be exported to reproduce the schema in another instance.
+- **Schema changes.** Admins can create collections, add nullable fields, and add indexes through the dashboard’s interactive schema view. Saving validates and applies the changes in one request. A JSON snapshot of the collection catalog can be exported and applied to another instance.
 
 ## Run locally
 

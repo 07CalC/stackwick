@@ -8,7 +8,7 @@ Modular monolith. One deployable Worker, feature-first TypeScript modules, thin 
 | `src/collections/` | Catalog reads, record validation and operations | Admin credentials, publishing schema mutations |
 | `src/auth/` | Auth identities, password verification, session issuance and revocation | Collection record permissions |
 | `src/authorization/` | Fixed operation rules and superuser bypass | HTTP details, SQL construction |
-| `src/schema/` | Migration format, validation, SQL compilation, apply and export | Dashboard state or cloud credentials |
+| `src/schema/` | JSON schema snapshots, validation, SQL compilation, revision checks and atomic apply | Dashboard state or cloud credentials |
 | `src/platform/d1/` | D1-specific query/transaction mechanics | Product policy |
 | `dashboard/` | Same-origin operator UI | Direct D1 access, second validation/authorization implementation |
 
@@ -22,4 +22,6 @@ The shared create-record route dispatches auth account creation to the auth modu
 
 The local server runs the same Worker with simulated bindings. There is no separate dev backend. The standalone backend owns schema tooling and project scripts. The CLI repo should rely on the tagged project's documented command contract, not import Worker internals or carry a second schema compiler.
 
-Deployment bootstraps the system schema before admin login exists. After bootstrap, admins save structured changes through an explicit schema write operation. The dashboard displays fields and indexes from the applied catalog and submits changes on **Save**. The Worker validates and compiles the changes within that request. Record requests, imports, and cold starts leave the schema intact.
+Deployment bootstraps the system schema before admin login exists. The dashboard reads fields and indexes from `__collections` and submits structured changes on **Save**. A schema import uses the same validation and SQL compiler to translate a JSON snapshot into supported changes against the destination catalog. The CLI delegates to the backend's schema implementation. Schema writes are explicit admin operations.
+
+Each apply commits the D1 schema and catalog with its bookkeeping in `__migrations`. The catalog supplies schema exports. The ledger tracks applied revisions and lets the backend recognize retries.
