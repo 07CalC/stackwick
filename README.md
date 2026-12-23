@@ -2,7 +2,7 @@
 
 An open-source backend you deploy to your own Cloudflare account.
 
-**Status** · Early v0.1 scaffold with a Worker, D1 bootstrap, and readiness endpoint. The application API and first-admin setup are pending. v0.1 is a proof of concept for development use.
+**Status** · Early v0.1 scaffold with a Worker, D1 bootstrap, readiness, and first-admin setup. Login and the collection API are pending. v0.1 is a proof of concept for development use.
 
 Stackwick puts collections, auth, a REST API, and a small operator dashboard behind one Cloudflare Worker and one D1 database. Operators own their deployment; Stackwick does not run a control plane for it. The backend is standalone. The separate CLI is optional and delegates to the backend project's tools.
 
@@ -23,6 +23,12 @@ bun run dev
 [![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/stackwick/stackwick)
 
 The button targets the backend repository and is pending a clean-account smoke test. In the Cloudflare setup screen, verify the selected account and D1 database before authorizing the build. For manual deployment, see [Contributing](/CONTRIBUTING.md#manual-cloudflare-target).
+
+## Create the first admin
+
+After D1 is ready, set a random, URL-safe `STACKWICK_SETUP_SECRET` in the gitignored `.dev.vars` file for local development and restart the Worker. On a deployed Worker, configure it as a Worker secret.
+
+Send `POST /api/setup/admin` with `Authorization: Bearer <setup-secret>`, a JSON content type, and a JSON body containing `email` and `password`. Use a password with at least 15 characters and at most 1,024 UTF-8 bytes. A successful request returns `201` with `{"created":true}`. Once an admin exists, authorized setup requests return `409`. Remove the setup secret after creation.
 
 ## Project docs
 

@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
+import { randomBytes, scryptSync } from "node:crypto";
 import { copyFile, mkdir, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -9,9 +10,10 @@ import { unstable_startWorker } from "wrangler";
 
 const run = promisify(execFile);
 
-function startLocalWorker(persist = false) {
+function startLocalWorker(persist = false, bindings = {}) {
   return unstable_startWorker({
     config: "wrangler.jsonc",
+    bindings,
     dev: { persist, server: { port: 0 }, inspector: { port: 0 } },
   });
 }
@@ -41,6 +43,74 @@ test("liveness succeeds before D1 bootstrap", async (t) => {
 
   const readiness = await worker.fetch(new URL("/ready", origin));
   assert.equal(readiness.status, 503);
+});
+
+test("first-admin setup requires the setup secret and creates only one admin", async (t) => {
+  const persist = await mkdtemp(join(tmpdir(), "stackwick-setup-"));
+  t.after(() => rm(persist, { recursive: true, force: true }));
+  await applyLocalMigrations(persist);
+
+  const secret = randomBytes(32).toString("base64url");
+  const password = randomBytes(24).toString("base64url");
+  const worker = await startLocalWorker(persist, {
+    STACKWICK_SETUP_SECRET: { type: "secret_text", value: secret },
+  });
+  try {
+    const endpoint = new URL("/api/setup/admin", await worker.url);
+    const setup = (email, token) =>
+      worker.fetch(endpoint, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({ email, password }),
+      });
+
+    assert.equal((await setup("denied@example.test", "incorrect")).status, 401);
+    const responses = await Promise.all([
+      setup("first@example.test", secret),
+      setup("second@example.test", secret),
+    ]);
+    assert.deepEqual(
+      responses.map((response) => response.status).sort(),
+      [201, 409],
+    );
+    const created = responses.find((response) => response.status === 201);
+    assert.deepEqual(await created.json(), { created: true });
+
+    assert.equal((await setup("retry@example.test", secret)).status, 409);
+  } finally {
+    await worker.dispose();
+  }
+  const { stdout } = await run("wrangler", [
+    "d1",
+    "execute",
+    "DB",
+    "--local",
+    "--persist-to",
+    persist,
+    "--json",
+    "--command",
+    "SELECT id, email, password_verifier FROM __admins",
+  ]);
+  const rows = JSON.parse(stdout)[0].results;
+  assert.equal(rows.length, 1);
+  const { id, email, password_verifier: verifier } = rows[0];
+  assert.match(id, /^[a-f0-9-]{36}$/);
+  assert.ok(["first@example.test", "second@example.test"].includes(email));
+  const [format, salt, hash] = verifier.split("$");
+  assert.equal(format, "scrypt-v1");
+  assert.equal(Buffer.from(salt, "base64url").length, 16);
+  assert.ok(
+    scryptSync(password, Buffer.from(salt, "base64url"), 32, {
+      N: 32768,
+      r: 8,
+      p: 3,
+      maxmem: 64 * 1024 * 1024,
+    }).toString("base64url") === hash,
+    "the stored verifier matches the submitted password",
+  );
 });
 
 test("readiness requires an explicitly bootstrapped D1 database", async (t) => {
