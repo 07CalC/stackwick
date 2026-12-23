@@ -158,6 +158,48 @@ test("collection record creation requires first-admin setup or a live admin sess
   );
 });
 
+test("logout revokes only the current admin session", async (t) => {
+  const persist = await mkdtemp(join(tmpdir(), "stackwick-logout-"));
+  t.after(() => rm(persist, { recursive: true, force: true }));
+  await applyLocalMigrations(persist);
+
+  const secret = randomBytes(32).toString("base64url");
+  const password = randomBytes(24).toString("base64url");
+  const credentials = { email: "first@example.test", password };
+  const worker = await startLocalWorker(persist, {
+    STACKWICK_SETUP_SECRET: { type: "secret_text", value: secret },
+  });
+  t.after(() => worker.dispose());
+  const origin = await worker.url;
+  const post = (path, token, body) =>
+    worker.fetch(new URL(`/api/collections/__admins/${path}`, origin), {
+      method: "POST",
+      headers: {
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        ...(body ? { "Content-Type": "application/json" } : {}),
+      },
+      body: body ? JSON.stringify(body) : undefined,
+    });
+  assert.equal((await post("records", secret, credentials)).status, 201);
+
+  const firstLogin = await post("auth/login", undefined, credentials);
+  const secondLogin = await post("auth/login", undefined, credentials);
+  assert.equal(firstLogin.status, 200);
+  assert.equal(secondLogin.status, 200);
+  const first = await firstLogin.json();
+  const second = await secondLogin.json();
+
+  assert.equal((await post("auth/logout", secret)).status, 401);
+  const logout = await post("auth/logout", first.token);
+  assert.equal(logout.status, 204);
+  assert.equal(await logout.text(), "");
+  assert.equal((await post("auth/logout", first.token)).status, 401);
+
+  const newAdmin = { email: "second@example.test", password };
+  assert.equal((await post("records", first.token, newAdmin)).status, 401);
+  assert.equal((await post("records", second.token, newAdmin)).status, 201);
+});
+
 test("readiness requires an explicitly bootstrapped D1 database", async (t) => {
   const persist = await mkdtemp(join(tmpdir(), "stackwick-d1-"));
   t.after(() => rm(persist, { recursive: true, force: true }));

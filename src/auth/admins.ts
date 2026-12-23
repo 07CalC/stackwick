@@ -62,16 +62,33 @@ const liveAdminSessions = `
   WHERE sessions.collection_name = '__admins' AND sessions.revoked_at IS NULL
     AND sessions.expires_at > unixepoch()
 `;
+const sessionTokenPattern = /^[\w-]{43}$/;
 
 export async function resolveAdminSession(
   db: AdminDatabase,
   token: string,
 ): Promise<{ id: string } | null> {
-  if (!/^[\w-]{43}$/.test(token)) return null;
+  if (!sessionTokenPattern.test(token)) return null;
   return db
     .prepare(`${liveAdminSessions} AND sessions.token_verifier = ?`)
     .bind(tokenVerifier(token))
     .first<{ id: string }>();
+}
+
+export async function logoutAdmin(
+  db: AdminDatabase,
+  token: string,
+): Promise<boolean> {
+  if (!sessionTokenPattern.test(token)) return false;
+  const revoked = await db
+    .prepare(`
+      UPDATE __sessions SET revoked_at = unixepoch()
+      WHERE id = (${liveAdminSessions} AND sessions.token_verifier = ?)
+      RETURNING id
+    `)
+    .bind(tokenVerifier(token))
+    .first<{ id: string }>();
+  return revoked !== null;
 }
 
 export async function createAdmin(

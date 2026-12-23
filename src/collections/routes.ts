@@ -5,6 +5,7 @@ import {
   type AdminDatabase,
   createAdmin,
   loginAdmin,
+  logoutAdmin,
   matchesSetupSecret,
   resolveAdminSession,
 } from "../auth/admins";
@@ -13,6 +14,12 @@ export type CollectionBindings = {
   DB: AdminDatabase;
   STACKWICK_SETUP_SECRET?: string;
 };
+
+function readBearerToken(
+  authorization: string | undefined,
+): string | undefined {
+  return /^Bearer ([^\s]+)$/i.exec(authorization ?? "")?.[1];
+}
 
 function parseAdminCredentials(body: unknown): AdminCredentials | null {
   if (
@@ -49,9 +56,7 @@ collectionRoutes.post(
     context.header("Cache-Control", "no-store");
     const collection = context.req.param("collection");
     const { DB: db, STACKWICK_SETUP_SECRET: secret } = context.env;
-    const token = /^Bearer ([^\s]+)$/i.exec(
-      context.req.header("Authorization") ?? "",
-    )?.[1];
+    const token = readBearerToken(context.req.header("Authorization"));
 
     try {
       const session = token ? await resolveAdminSession(db, token) : null;
@@ -110,5 +115,23 @@ collectionRoutes.post(
     }
   },
 );
+
+collectionRoutes.post("/:collection/auth/logout", async (context) => {
+  context.header("Cache-Control", "no-store");
+  if (context.req.param("collection") !== "__admins") {
+    return context.json({ error: "collection_not_found" }, 404);
+  }
+
+  const token = readBearerToken(context.req.header("Authorization"));
+  try {
+    if (token && (await logoutAdmin(context.env.DB, token))) {
+      return context.body(null, 204);
+    }
+    context.header("WWW-Authenticate", "Bearer");
+    return context.json({ error: "unauthorized" }, 401);
+  } catch {
+    return context.json({ error: "logout_unavailable" }, 503);
+  }
+});
 
 export { collectionRoutes };
