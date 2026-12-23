@@ -253,6 +253,148 @@ test("admin me returns the session's public record and respects logout", async (
   );
 });
 
+test("an admin can create a collection with one atomic schema save", async (t) => {
+  const persist = await mkdtemp(join(tmpdir(), "stackwick-collection-"));
+  t.after(() => rm(persist, { recursive: true, force: true }));
+  await applyLocalMigrations(persist);
+
+  const secret = randomBytes(32).toString("base64url");
+  const credentials = {
+    email: "schema@example.test",
+    password: randomBytes(24).toString("base64url"),
+  };
+  let competingRevision;
+  const worker = await startLocalWorker(persist, {
+    STACKWICK_SETUP_SECRET: { type: "secret_text", value: secret },
+  });
+  try {
+    const origin = await worker.url;
+    const post = (path, body, token) =>
+      worker.fetch(new URL(path, origin), {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        },
+        body: JSON.stringify(body),
+      });
+    const creation = await post(
+      "/api/collections/__admins/records",
+      { ...credentials, name: "Schema Admin" },
+      secret,
+    );
+    assert.equal(creation.status, 201);
+    const login = await post(
+      "/api/collections/__admins/auth/login",
+      credentials,
+    );
+    assert.equal(login.status, 200);
+    const { token } = await login.json();
+
+    const path = "/api/collections";
+    const collection = {
+      id: "create-notes",
+      parentRevision: "root",
+      name: "notes",
+      kind: "base",
+      fields: [{ name: "title", type: "text", required: true, public: true }],
+      indexes: [{ name: "idx_notes_title", fields: ["title"], unique: false }],
+    };
+    const created = await post(path, collection, token);
+    assert.equal(created.status, 201);
+    const { revision } = await created.json();
+    assert.equal(revision, collection.id);
+    assert.equal((await post(path, collection, token)).status, 409);
+    assert.equal(
+      (
+        await post(
+          path,
+          { ...collection, name: "reused", parentRevision: revision },
+          token,
+        )
+      ).status,
+      409,
+    );
+    assert.equal((await post(path, collection, secret)).status, 401);
+    assert.equal(
+      (await post(path, { ...collection, id: "stale", name: "stale" }, token))
+        .status,
+      409,
+    );
+    assert.equal(
+      (await post(path, { ...collection, name: "__admins" }, token)).status,
+      400,
+    );
+    assert.equal(
+      (
+        await post(
+          path,
+          {
+            ...collection,
+            id: "index-conflict",
+            parentRevision: revision,
+            name: "index_conflict",
+          },
+          token,
+        )
+      ).status,
+      409,
+    );
+    const contenders = ["projects", "tasks"];
+    const competingSaves = await Promise.all(
+      contenders.map((name) =>
+        post(
+          path,
+          { id: name, parentRevision: revision, name, kind: "base" },
+          token,
+        ),
+      ),
+    );
+    assert.deepEqual(
+      competingSaves.map(({ status }) => status).sort(),
+      [201, 409],
+    );
+    competingRevision =
+      contenders[competingSaves.findIndex(({ status }) => status === 201)];
+  } finally {
+    await worker.dispose();
+  }
+
+  const { stdout } = await run("wrangler", [
+    "d1",
+    "execute",
+    "DB",
+    "--local",
+    "--persist-to",
+    persist,
+    "--json",
+    "--command",
+    `SELECT
+       (SELECT "notnull" FROM pragma_table_info('notes') WHERE name = 'title') AS title_required,
+       (SELECT name FROM pragma_index_info('idx_notes_title')) AS indexed_field,
+       (SELECT fields FROM __collections WHERE name = 'notes' AND kind = 'base') AS fields,
+       (SELECT count(*) FROM __migrations) AS applied_count,
+       (SELECT id FROM __migrations ORDER BY sequence DESC LIMIT 1) AS revision,
+       (SELECT group_concat(name) FROM sqlite_schema WHERE type = 'table' AND name IN ('projects', 'tasks')) AS competing_table,
+       (SELECT group_concat(name) FROM __collections WHERE name IN ('projects', 'tasks')) AS competing_catalog,
+       (SELECT count(*) FROM sqlite_schema WHERE name IN ('stale', 'index_conflict', 'reused')) AS partial_tables,
+       (SELECT count(*) FROM __collections WHERE name IN ('stale', 'index_conflict', 'reused')) AS partial_catalog`,
+  ]);
+  assert.deepEqual(JSON.parse(stdout)[0].results, [
+    {
+      title_required: 1,
+      indexed_field: "title",
+      fields: '[{"name":"title","type":"text","required":true,"public":true}]',
+      applied_count: 2,
+      revision: competingRevision,
+      competing_table: competingRevision,
+      competing_catalog: competingRevision,
+      partial_tables: 0,
+      partial_catalog: 0,
+    },
+  ]);
+});
+
 test("readiness requires an explicitly bootstrapped D1 database", async (t) => {
   const persist = await mkdtemp(join(tmpdir(), "stackwick-d1-"));
   t.after(() => rm(persist, { recursive: true, force: true }));
@@ -273,7 +415,7 @@ test("readiness requires an explicitly bootstrapped D1 database", async (t) => {
   await checkReadiness(200, { ready: true });
 });
 
-test("upgrading an existing bootstrap installs the catalog and session schema", async (t) => {
+test("upgrading an existing bootstrap installs the current catalog, sessions, and ledger", async (t) => {
   const fixture = await mkdtemp(join(tmpdir(), "stackwick-upgrade-"));
   t.after(() => rm(fixture, { recursive: true, force: true }));
   const persist = join(fixture, "state");
@@ -294,6 +436,27 @@ test("upgrading an existing bootstrap installs the catalog and session schema", 
     await worker.dispose();
   }
 
+  for (const migration of [
+    "0002_catalog_and_sessions.sql",
+    "0003_admin_name.sql",
+    "0004_require_admin_name.sql",
+  ]) {
+    await copyFile(
+      join("migrations", migration),
+      join(fixture, "migrations", migration),
+    );
+  }
+  await applyLocalMigrations(persist, originalConfig);
+  const beforeLedgerUpgrade = await startLocalWorker(persist);
+  try {
+    const readiness = await beforeLedgerUpgrade.fetch(
+      new URL("/ready", await beforeLedgerUpgrade.url),
+    );
+    assert.equal(readiness.status, 503);
+  } finally {
+    await beforeLedgerUpgrade.dispose();
+  }
+
   await applyLocalMigrations(persist);
   const { stdout } = await run("wrangler", [
     "d1",
@@ -307,6 +470,7 @@ test("upgrading an existing bootstrap installs the catalog and session schema", 
     `SELECT fields, indexes,
        (SELECT count(*) FROM __admins) AS admins,
        (SELECT count(*) FROM __sessions) AS sessions,
+       (SELECT count(*) FROM pragma_table_info('__migrations') WHERE name = 'payload') AS ledger_payload,
        (SELECT group_concat(name, ',') FROM pragma_index_info('idx_sessions_principal')) AS principal_index,
        (SELECT name FROM pragma_index_info('idx_sessions_expiry')) AS expiry_index
      FROM __collections WHERE name = '__admins' AND kind = 'auth' AND is_system = 1`,
@@ -318,6 +482,7 @@ test("upgrading an existing bootstrap installs the catalog and session schema", 
       indexes: "[]",
       admins: 0,
       sessions: 0,
+      ledger_payload: 0,
       principal_index: "collection_name,record_id",
       expiry_index: "expires_at",
     },

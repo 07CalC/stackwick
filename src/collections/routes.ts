@@ -3,7 +3,6 @@ import { bodyLimit } from "hono/body-limit";
 import {
   type AdminCreateInput,
   type AdminCredentials,
-  type AdminDatabase,
   createAdmin,
   loginAdmin,
   logoutAdmin,
@@ -11,10 +10,15 @@ import {
   readAdminIdentity,
   resolveAdminSession,
 } from "../auth/admins";
+import {
+  applyBaseCollection,
+  type CollectionSchemaDatabase,
+} from "../schema/apply-base-collection";
+import { parseBaseCollectionCreate } from "../schema/base-collection";
 import { projectCollectionRecord } from "./record-projection";
 
 export type CollectionBindings = {
-  DB: AdminDatabase;
+  DB: CollectionSchemaDatabase;
   STACKWICK_SETUP_SECRET?: string;
 };
 
@@ -62,6 +66,41 @@ function parseAdminCreateInput(body: unknown): AdminCreateInput | null {
 }
 
 const collectionRoutes = new Hono<{ Bindings: CollectionBindings }>();
+
+collectionRoutes.post("/", bodyLimit({ maxSize: 8192 }), async (context) => {
+  context.header("Cache-Control", "no-store");
+  const token = readBearerToken(context.req.header("Authorization"));
+  try {
+    const session = token
+      ? await resolveAdminSession(context.env.DB, token)
+      : null;
+    if (!session) {
+      context.header("WWW-Authenticate", "Bearer");
+      return context.json({ error: "unauthorized" }, 401);
+    }
+
+    const collection = parseBaseCollectionCreate(
+      await context.req.json().catch(() => null),
+    );
+    if (!collection) return context.json({ error: "invalid_collection" }, 400);
+
+    const result = await applyBaseCollection(
+      context.env.DB,
+      collection,
+      session.id,
+    );
+    if (result === "conflict")
+      return context.json({ error: "schema_conflict" }, 409);
+    if (result === "unauthorized") {
+      context.header("WWW-Authenticate", "Bearer");
+      return context.json({ error: "unauthorized" }, 401);
+    }
+    const { id, parentRevision: _parentRevision, ...definition } = collection;
+    return context.json({ collection: definition, revision: id }, 201);
+  } catch {
+    return context.json({ error: "schema_unavailable" }, 503);
+  }
+});
 
 collectionRoutes.post(
   "/:collection/records",

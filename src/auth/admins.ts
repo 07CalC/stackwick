@@ -67,7 +67,7 @@ const liveAdminSessionRows = `
     AND sessions.expires_at > unixepoch()
     AND collection.kind = 'auth' AND collection.is_system = 1
 `;
-const liveAdminSessions = `SELECT sessions.id ${liveAdminSessionRows}`;
+export const liveAdminSessions = `SELECT sessions.id ${liveAdminSessionRows}`;
 const sessionTokenPattern = /^[\w-]{43}$/;
 
 interface AdminIdentity {

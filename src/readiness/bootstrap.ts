@@ -24,6 +24,10 @@ export async function bootstrapIsReady(
           SELECT 1 FROM pragma_table_info('__admins')
           WHERE name = 'name' AND type = 'TEXT'
         )
+        AND NOT EXISTS (
+          SELECT 1 FROM pragma_table_info('__migrations')
+          WHERE name = 'payload'
+        )
         AND (
           SELECT COUNT(*) FROM sqlite_schema
           WHERE type = 'table' AND name IN ('__admins', '__migrations', '__sessions')

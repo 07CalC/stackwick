@@ -24,4 +24,4 @@ The local server runs the same Worker with simulated bindings. There is no separ
 
 Deployment bootstraps the system schema before admin login exists. The dashboard reads fields and indexes from `__collections` and submits structured changes on **Save**. A schema import uses the same validation and SQL compiler to translate a JSON snapshot into supported changes against the destination catalog. The CLI delegates to the backend's schema implementation. Schema writes are explicit admin operations.
 
-Each apply commits the D1 schema and catalog with its bookkeeping in `__migrations`. The catalog supplies schema exports. The ledger tracks applied revisions and lets the backend recognize retries.
+Each apply commits the D1 schema and catalog with its bookkeeping in `__migrations`. The catalog supplies schema exports. The ledger tracks applied revisions and lets the backend reject reused apply IDs.

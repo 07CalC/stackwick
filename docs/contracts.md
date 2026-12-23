@@ -36,9 +36,28 @@ A collection has a name, a kind, typed field definitions, and managed indexes. T
 
 ## Schema ownership
 
-- `__collections` is the source of truth for the applied schema and for exports. `__migrations` records successful applies and their parent revisions, with enough metadata to recognize retries and detect conflicting reuse of an apply ID. Cloudflare bootstrap bookkeeping is separate.
+- `__collections` is the source of truth for the applied schema and for exports. `__migrations` records the ID and parent revision of each successful apply. Cloudflare bootstrap bookkeeping is separate.
 - The catalog stores `fields` and `indexes` as JSON arrays of structured definitions. Built-in record columns are implicit. The `indexes` array describes explicitly managed indexes. Private auth columns and session storage stay outside the record catalog.
 - A schema export is a versioned JSON snapshot of application collection definitions, including their kinds, fields, and indexes. System collections come from bootstrap. Records, accounts, credentials, and sessions stay in their original instance.
 - An explicit admin save or snapshot import creates or updates schema in one request. For imports, compare the snapshot against the destination catalog and derive supported operations. Preserve destination-only collections, fields, and indexes. Reject definitions that conflict with existing schema. Supported operations create a base or auth collection, add a nullable field, or add an index.
-- Each apply has a stable ID and an expected destination revision. The Worker owns SQL and metadata writes. It validates operations and identifiers, compiles deterministic SQL, and binds values. Revalidate the expected revision **within** the atomic write. Reject a stale request or a repeated ID with different content. An identical retry leaves the applied schema and ledger intact.
+- Each apply has a stable ID and an expected destination revision. The Worker owns SQL and metadata writes. It validates operations and identifiers, compiles deterministic SQL, and binds values. Revalidate the expected revision **within** the atomic write. Return `409` for a stale revision or any reused apply ID. The client can refresh the catalog to check the outcome of an uncertain save.
 - DDL, catalog updates, and the migration ledger commit or roll back together. A useful revision check must actually abort the write on a mismatch. Verify failure and competing writers on real D1 before calling this safe. [Cloudflare D1 atomic batches](https://developers.cloudflare.com/d1/worker-api/d1-database/#batch)
+
+### Create a base collection
+
+`POST /api/collections` requires an admin session and takes:
+
+```json
+{
+  "id": "create-notes",
+  "parentRevision": "root",
+  "name": "notes",
+  "kind": "base",
+  "fields": [{ "name": "title", "type": "text", "required": true, "public": true }],
+  "indexes": [{ "name": "idx_notes_title", "fields": ["title"], "unique": false }]
+}
+```
+
+Use `root` before the first runtime schema apply. A successful create returns `201` with the applied `collection` and its `revision`, which is the apply ID. Invalid definitions yield `400`. Names of collections, fields, and indexes use lowercase letters, digits, and underscores, starting with a letter. Reserved database and record names are rejected. Index names are unique within the database, and indexes can reference built-in or declared fields.
+
+Fields support `text`, `integer`, `real`, and `boolean`. Omitted `fields` or `indexes` are empty. Field flags `required` and `public` and index flag `unique` default to `false`.
