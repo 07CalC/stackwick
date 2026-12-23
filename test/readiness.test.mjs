@@ -292,6 +292,37 @@ test("an admin can create a collection with one atomic schema save", async (t) =
     const { token } = await login.json();
 
     const path = "/api/collections";
+    const get = (pathname, bearer = token) =>
+      worker.fetch(new URL(pathname, origin), {
+        headers: { Authorization: `Bearer ${bearer}` },
+      });
+    const initial = await get(path);
+    assert.equal(initial.status, 200);
+    assert.equal(initial.headers.get("Cache-Control"), "no-store");
+    const initialCatalog = await initial.json();
+    assert.equal(initialCatalog.revision, "root");
+    assert.deepEqual(
+      initialCatalog.collections.map(({ name, kind, isSystem }) => ({
+        name,
+        kind,
+        isSystem,
+      })),
+      [{ name: "__admins", kind: "auth", isSystem: true }],
+    );
+    const [adminSchema] = initialCatalog.collections;
+    assert.deepEqual(
+      adminSchema.fields.map(({ name }) => name),
+      ["email", "name"],
+    );
+    assert.deepEqual(adminSchema.indexes, []);
+    assert.deepEqual(await (await get(`${path}/__admins`)).json(), {
+      revision: "root",
+      collection: adminSchema,
+    });
+    assert.equal((await get(`${path}/missing`)).status, 404);
+    assert.equal((await get(path, secret)).status, 401);
+    assert.equal((await get(`${path}/__admins`, secret)).status, 401);
+
     const collection = {
       id: "create-notes",
       parentRevision: "root",
@@ -304,6 +335,21 @@ test("an admin can create a collection with one atomic schema save", async (t) =
     assert.equal(created.status, 201);
     const { revision } = await created.json();
     assert.equal(revision, collection.id);
+    const loaded = {
+      name: collection.name,
+      kind: collection.kind,
+      isSystem: false,
+      fields: collection.fields,
+      indexes: collection.indexes,
+    };
+    assert.deepEqual(await (await get(`${path}/notes`)).json(), {
+      revision,
+      collection: loaded,
+    });
+    assert.deepEqual(await (await get(path)).json(), {
+      revision,
+      collections: [adminSchema, loaded],
+    });
     assert.equal((await post(path, collection, token)).status, 409);
     assert.equal(
       (

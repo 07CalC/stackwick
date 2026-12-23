@@ -5,9 +5,11 @@ import {
   compileBaseCollectionUpdate,
   parseBaseCollectionCreate,
 } from "./base-collection";
+import { currentSchemaRevisionSql } from "./revision";
 
 interface SchemaStatement {
   first<T>(): Promise<T | null>;
+  all<T>(): Promise<{ results: T[] }>;
   bind(...values: (string | number | null)[]): SchemaStatement;
 }
 
@@ -23,11 +25,6 @@ interface SchemaWrites {
   newObjects: string[];
   newCollection?: string;
 }
-
-const currentRevision = `COALESCE(
-  (SELECT id FROM __migrations ORDER BY sequence DESC LIMIT 1),
-  'root'
-)`;
 
 export async function applyBaseCollection(
   db: CollectionSchemaDatabase,
@@ -64,7 +61,7 @@ export async function updateBaseCollection(
     .prepare(`
     SELECT state.revision, state.reused, collection.fields, collection.indexes
     FROM (
-      SELECT ${currentRevision} AS revision,
+      SELECT ${currentSchemaRevisionSql} AS revision,
         EXISTS (SELECT 1 FROM __migrations WHERE id = ?) AS reused
     ) AS state
     LEFT JOIN __collections AS collection
@@ -122,7 +119,7 @@ async function applySchemaWrites(
       db
         .prepare(`
         INSERT INTO __migrations (id, parent_revision)
-        VALUES (?, CASE WHEN ${currentRevision} = ?
+        VALUES (?, CASE WHEN ${currentSchemaRevisionSql} = ?
           AND EXISTS (${liveAdminSessions} AND sessions.id = ?)
           THEN ? ELSE NULL END)
       `)
@@ -135,7 +132,7 @@ async function applySchemaWrites(
       .prepare(`
       SELECT
         EXISTS (${liveAdminSessions} AND sessions.id = ?) AS authorized,
-        ${currentRevision} AS revision,
+        ${currentSchemaRevisionSql} AS revision,
         EXISTS (SELECT 1 FROM __migrations WHERE id = ?) AS reused,
         (EXISTS (SELECT 1 FROM __collections WHERE name = ?)
           OR EXISTS (

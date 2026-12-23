@@ -19,6 +19,7 @@ import {
   parseBaseCollectionCreate,
   parseBaseCollectionUpdate,
 } from "../schema/base-collection";
+import { readCollectionCatalog } from "./catalog";
 import { projectCollectionRecord } from "./record-projection";
 
 export type CollectionBindings = {
@@ -70,6 +71,30 @@ function parseAdminCreateInput(body: unknown): AdminCreateInput | null {
 }
 
 const collectionRoutes = new Hono<{ Bindings: CollectionBindings }>();
+
+collectionRoutes.get("/:collection?", async (context) => {
+  context.header("Cache-Control", "no-store");
+  const token = readBearerToken(context.req.header("Authorization"));
+  try {
+    const session = token
+      ? await resolveAdminSession(context.env.DB, token)
+      : null;
+    if (!session) {
+      context.header("WWW-Authenticate", "Bearer");
+      return context.json({ error: "unauthorized" }, 401);
+    }
+
+    const name = context.req.param("collection");
+    const catalog = await readCollectionCatalog(context.env.DB, name);
+    if (name === undefined) return context.json(catalog);
+    const [collection] = catalog.collections;
+    if (!collection)
+      return context.json({ error: "collection_not_found" }, 404);
+    return context.json({ revision: catalog.revision, collection });
+  } catch {
+    return context.json({ error: "schema_unavailable" }, 503);
+  }
+});
 
 collectionRoutes.post("/", bodyLimit({ maxSize: 8192 }), async (context) => {
   context.header("Cache-Control", "no-store");

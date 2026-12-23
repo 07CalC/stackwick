@@ -43,6 +43,12 @@ A collection has a name, a kind, typed field definitions, and managed indexes. T
 - Each apply has a stable ID and an expected destination revision. The Worker owns SQL and metadata writes. It validates operations and identifiers, compiles deterministic SQL, and binds values. Revalidate the expected revision **within** the atomic write. Return `409` for a stale revision or any reused apply ID. The client can refresh the catalog to check the outcome of an uncertain save.
 - DDL, catalog updates, and the migration ledger commit or roll back together. A useful revision check must actually abort the write on a mismatch. Verify failure and competing writers on real D1 before calling this safe. [Cloudflare D1 atomic batches](https://developers.cloudflare.com/d1/worker-api/d1-database/#batch)
 
+### Read the collection catalog
+
+Both routes require a live admin session. `GET /api/collections` returns `{ revision, collections }` with definitions ordered by collection name. `GET /api/collections/:collection` returns `{ revision, collection }` for one collection, or `404` for an unknown name. The revision and definitions come from the same database read. Use the returned revision as `parentRevision` when saving schema changes.
+
+Each definition includes `name`, `kind`, `fields`, `indexes`, and the boolean `isSystem`. The catalog includes `__admins` with `isSystem: true` so admin clients can display its schema as read-only.
+
 ### Create a base collection
 
 `POST /api/collections` requires an admin session and takes:
