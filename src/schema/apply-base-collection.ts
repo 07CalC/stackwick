@@ -2,6 +2,7 @@ import { type AdminDatabase, liveAdminSessions } from "../auth/admins";
 import { readCollectionCatalog } from "../collections/catalog";
 import {
   type BaseCollectionSchema,
+  type BaseCollectionUpdate,
   compileBaseCollection,
   compileBaseCollectionUpdate,
   parseBaseCollectionCreate,
@@ -89,7 +90,7 @@ type UpdateResult =
 
 export async function updateBaseCollection(
   db: CollectionSchemaDatabase,
-  desired: BaseCollectionSchema,
+  { schema: desired, explicitVisibility }: BaseCollectionUpdate,
   sessionId: string,
 ): Promise<UpdateResult> {
   const current = await db
@@ -121,7 +122,20 @@ export async function updateBaseCollection(
     indexes: JSON.parse(current.indexes),
   });
   if (!applied) throw new Error("Invalid applied collection");
-  const update = compileBaseCollectionUpdate(applied, desired);
+  const existingVisibility = new Map(
+    applied.fields.map(({ name, hidden }) => [name, hidden]),
+  );
+  const update = compileBaseCollectionUpdate(applied, {
+    ...desired,
+    fields: desired.fields.map((field) =>
+      explicitVisibility.has(field.name)
+        ? field
+        : {
+            ...field,
+            hidden: existingVisibility.get(field.name) ?? field.hidden,
+          },
+    ),
+  });
   if (!update) return { status: "invalid" };
 
   const result = await applySchemaWrites(

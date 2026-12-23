@@ -18,7 +18,7 @@ A collection has a name, a kind, typed field definitions, and managed indexes. T
 | `/api/collections/:collection/records/:id` | `DELETE` | Delete |
 
 - Validate create and update bodies against the applied collection catalog. Reject unknown fields and writes to server-managed fields. An omitted field in a `PATCH` retains its current value.
-- Use one catalog-driven response projection wherever an endpoint returns a collection record. Allow explicitly public fields and the built-in `id`, `created_at`, and `updated_at` fields. Credential and session material are never public, including for superusers.
+- Use one catalog-driven response projection wherever an endpoint returns a collection record. It returns fields with `hidden: false` and the built-in `id`, `created_at`, and `updated_at` fields. A field with `hidden: true` stays in storage and outside record responses, including for superusers. System collections lock field visibility. Credential and session material stays private.
 - Record creation returns `201` with the projected record. For base collections, send a JSON object keyed by field name. Omitted nullable fields are stored as `null`. Missing required fields, type mismatches, unknown fields, and caller-assigned built-in columns yield `400`. Integer values must be safe JSON integers. Unique-index conflicts yield `409`.
 - Bound list sizes and default to `created_at DESC, id ASC`. The `id` tie-breaker gives a deterministic order when records share a timestamp.
 
@@ -26,7 +26,7 @@ A collection has a name, a kind, typed field definitions, and managed indexes. T
 
 `GET /api/collections/:collection/records` requires a live admin session and currently supports base collections and `__admins`. It accepts positive integer `page` and `perPage` query parameters, defaulting to `1` and `25`. Page size is limited to `100`. Invalid pagination yields `400`. An unknown collection yields `404`.
 
-The response is `{ page, perPage, totalItems, totalPages, items }`. `items` holds the projected records. A page beyond the last page returns an empty `items` array and the collection's totals. An empty collection has zero total pages.
+The response is `{ page, perPage, totalItems, totalPages, items }`. `items` holds the projected records. A page beyond the last page returns an empty `items` array and the collection's totals. An empty collection has zero total pages. A schema save that overlaps the list request can yield `409`. Retry the list against the updated schema.
 
 ## Auth and superusers
 
@@ -58,11 +58,11 @@ Each definition includes `name`, `kind`, `fields`, `indexes`, and the boolean `i
 
 ### Export the current schema
 
-`GET /api/collections?format=snapshot` requires a live admin session and returns JSON with `version: 1` and a `collections` array. Each entry contains `name`, `kind`, `fields`, and `indexes`. Only application collections are included, ordered by name. The snapshot is portable and contains schema definitions only. An instance with only system collections exports an empty array.
+`GET /api/collections?format=snapshot` requires a live admin session and returns JSON with `version: 2` and a `collections` array. Each entry contains `name`, `kind`, `fields`, and `indexes`. Every exported field explicitly includes `hidden`. Only application collections are included, ordered by name. The snapshot is portable and contains schema definitions only. An instance with only system collections exports an empty array.
 
 ### Import a schema snapshot
 
-`POST /api/collections?format=snapshot` requires a live admin session. Send an apply `id`, the destination `parentRevision`, and the exported JSON object as `snapshot`. The request body limit is 1 MiB. The current implementation supports base collection definitions.
+`POST /api/collections?format=snapshot` requires a live admin session. Send an apply `id`, the destination `parentRevision`, and the exported JSON object as `snapshot`. The request body limit is 1 MiB. The current implementation supports base collection definitions in version 2 with a boolean `hidden` on every field. Earlier snapshot versions yield `400`.
 
 The Worker creates missing collections and adds compatible nullable fields and indexes to existing ones in one atomic save. Existing records and destination-only definitions are preserved. The response is `200` with `{ revision, applied: true }` after a write, or `{ revision, applied: false }` if the snapshot requires no changes. An unchanged import leaves the revision intact and uses no ledger entry. Invalid snapshots yield `400`. Conflicting definitions, stale revisions, and reused apply IDs yield `409`.
 
@@ -76,17 +76,17 @@ The Worker creates missing collections and adds compatible nullable fields and i
   "parentRevision": "root",
   "name": "notes",
   "kind": "base",
-  "fields": [{ "name": "title", "type": "text", "required": true, "public": true }],
+  "fields": [{ "name": "title", "type": "text", "required": true, "hidden": false }],
   "indexes": [{ "name": "idx_notes_title", "fields": ["title"], "unique": false }]
 }
 ```
 
 Use `root` before the first runtime schema apply. A successful create returns `201` with the applied `collection` and its `revision`, which is the apply ID. Invalid definitions yield `400`. Names of collections, fields, and indexes use lowercase letters, digits, and underscores, starting with a letter. Reserved database and record names are rejected. Index names are unique within the database, and indexes can reference built-in or declared fields.
 
-Fields support `text`, `integer`, `real`, and `boolean`. Omitted `fields` or `indexes` are empty. Field flags `required` and `public` and index flag `unique` default to `false`.
+Fields support `text`, `integer`, `real`, and `boolean`. Omitted `fields` or `indexes` are empty. Field flags `required` and `hidden` and index flag `unique` default to `false` on new definitions. The catalog includes the resolved flags. A legacy `public` flag yields `400`.
 
 ### Update a base collection
 
-`PATCH /api/collections/:collection` takes an apply `id`, the current `parentRevision`, and the complete edited `fields` and `indexes` arrays. Include every existing field and index with its current definition. The Worker derives additions and appends them to the catalog in the order submitted. New fields must be nullable. An index can reference a field added in the same save.
+`PATCH /api/collections/:collection` takes an apply `id`, the current `parentRevision`, and the complete edited `fields` and `indexes` arrays. Keep each existing definition, with the option to change `hidden` on an existing field. An omitted `hidden` on an existing field preserves its visibility. Visibility changes update only the catalog and schema revision. New fields must be nullable. An index can reference a field added in the same save.
 
-Success returns `200` with the updated `collection` and `revision`. An unchanged definition or one that removes or modifies an existing field or index returns `400`. An unknown base collection yields `404`. A stale revision, reused apply ID, or index conflict yields `409`. A failed save preserves the previous schema and records.
+Success returns `200` with the updated `collection` and `revision`. An unchanged definition, a field or index removal, or an unsupported edit yields `400`. System collection definitions are read-only through this API. An unknown base collection yields `404`. A stale revision, reused apply ID, or index conflict yields `409`. A failed save preserves the previous schema and records.

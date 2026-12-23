@@ -16,8 +16,13 @@ export async function bootstrapIsReady(
             AND EXISTS (
               SELECT 1 FROM json_each(__collections.fields)
               WHERE json_extract(value, '$.name') = 'name'
-                AND json_type(value, '$.public') = 'true'
+                AND json_type(value, '$.hidden') = 'false'
                 AND json_type(value, '$.required') = 'true'
+            )
+            AND EXISTS (
+              SELECT 1 FROM json_each(__collections.fields)
+              WHERE json_extract(value, '$.name') = 'email'
+                AND json_type(value, '$.hidden') = 'true'
             )
         )
         AND EXISTS (

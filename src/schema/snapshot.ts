@@ -7,8 +7,10 @@ import {
   type SchemaApplyIdentity,
 } from "./base-collection";
 
+const snapshotVersion = 2;
+
 interface SchemaSnapshot {
-  version: 1;
+  version: typeof snapshotVersion;
   collections: Omit<CatalogCollection, "isSystem">[];
 }
 
@@ -20,7 +22,7 @@ export function createSchemaSnapshot(
   collections: readonly CatalogCollection[],
 ): SchemaSnapshot {
   return {
-    version: 1,
+    version: snapshotVersion,
     collections: collections
       .filter((collection) => !collection.isSystem)
       .map(({ name, kind, fields, indexes }) => ({
@@ -38,7 +40,7 @@ export function parseBaseCollectionSnapshotImport(
   if (
     !hasOnlyKeys(input, ["id", "parentRevision", "snapshot"]) ||
     !hasOnlyKeys(input.snapshot, ["version", "collections"]) ||
-    input.snapshot.version !== 1 ||
+    input.snapshot.version !== snapshotVersion ||
     !Array.isArray(input.snapshot.collections)
   ) {
     return null;
@@ -52,7 +54,14 @@ export function parseBaseCollectionSnapshotImport(
     if (
       !hasOnlyKeys(definition, ["name", "kind", "fields", "indexes"]) ||
       !Array.isArray(definition.fields) ||
-      !Array.isArray(definition.indexes)
+      !Array.isArray(definition.indexes) ||
+      !definition.fields.every(
+        (field: unknown) =>
+          typeof field === "object" &&
+          field !== null &&
+          "hidden" in field &&
+          typeof field.hidden === "boolean",
+      )
     ) {
       return null;
     }

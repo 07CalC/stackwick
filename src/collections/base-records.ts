@@ -37,7 +37,7 @@ export async function createBaseRecord(
   const publicColumns = [
     ...builtIns,
     ...collection.fields
-      .filter((field) => field.public)
+      .filter((field) => !field.hidden)
       .map(({ name }) => name),
   ];
   const now = new Date().toISOString();

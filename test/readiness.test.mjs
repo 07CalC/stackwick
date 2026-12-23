@@ -346,7 +346,7 @@ test("an admin can create a collection with one atomic schema save", async (t) =
       parentRevision: "root",
       name: "notes",
       kind: "base",
-      fields: [{ name: "title", type: "text", required: true, public: true }],
+      fields: [{ name: "title", type: "text", required: true, hidden: false }],
       indexes: [{ name: "idx_notes_title", fields: ["title"], unique: false }],
     };
     const created = await post(path, collection, token);
@@ -448,7 +448,7 @@ test("an admin can create a collection with one atomic schema save", async (t) =
     {
       title_required: 1,
       indexed_field: "title",
-      fields: '[{"name":"title","type":"text","required":true,"public":true}]',
+      fields: '[{"name":"title","type":"text","required":true,"hidden":false}]',
       applied_count: 2,
       revision: competingRevision,
       competing_table: competingRevision,
@@ -512,11 +512,11 @@ test("an admin can create a base record using its applied field definitions", as
             name: "notes",
             kind: "base",
             fields: [
-              { name: "title", type: "text", required: true, public: true },
-              { name: "done", type: "boolean", required: true, public: true },
-              { name: "rank", type: "integer", public: true },
-              { name: "rating", type: "real", public: true },
-              { name: "private_note", type: "text" },
+              { name: "title", type: "text", required: true, hidden: false },
+              { name: "done", type: "boolean", required: true },
+              { name: "rank", type: "integer" },
+              { name: "rating", type: "real" },
+              { name: "private_note", type: "text", hidden: true },
             ],
             indexes: [
               { name: "unique_notes_title", fields: ["title"], unique: true },
@@ -593,6 +593,80 @@ test("an admin can create a base record using its applied field definitions", as
     assert.equal((await list("missing")).status, 404);
     assert.equal((await list("notes", token, "?page=0")).status, 400);
     assert.equal((await list("notes", token, "?perPage=101")).status, 400);
+
+    const patch = (name, body) =>
+      worker.fetch(new URL(`/api/collections/${name}`, origin), {
+        method: "PATCH",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify(body),
+      });
+    const readSchema = async (name) =>
+      (
+        await worker.fetch(new URL(`/api/collections/${name}`, origin), {
+          headers: { Authorization: `Bearer ${token}` },
+        })
+      ).json();
+    const { collection: schema, revision } = await readSchema("notes");
+    const { collection: adminSchema } = await readSchema("__admins");
+    assert.equal(
+      adminSchema.fields.find(({ name }) => name === "email").hidden,
+      true,
+    );
+    assert.equal(
+      (
+        await patch("__admins", {
+          id: "change-system-visibility",
+          parentRevision: revision,
+          fields: adminSchema.fields.map((field) =>
+            field.name === "email" ? { ...field, hidden: false } : field,
+          ),
+          indexes: adminSchema.indexes,
+        })
+      ).status,
+      400,
+    );
+    assert.deepEqual((await readSchema("__admins")).collection, adminSchema);
+
+    const changed = await patch("notes", {
+      id: "change-visibility",
+      parentRevision: revision,
+      fields: schema.fields.map((field) =>
+        field.name === "private_note"
+          ? { ...field, hidden: false }
+          : field.name === "rating"
+            ? { ...field, hidden: true }
+            : field,
+      ),
+      indexes: schema.indexes,
+    });
+    assert.equal(changed.status, 200);
+    const {
+      items: [updated],
+    } = await (await list("notes")).json();
+    assert.equal(updated.id, record.id);
+    assert.equal(updated.private_note, input.private_note);
+    assert.equal(Object.hasOwn(updated, "rating"), false);
+
+    const { collection: nextSchema, revision: nextRevision } =
+      await readSchema("notes");
+    const additions = await patch("notes", {
+      id: "add-summary",
+      parentRevision: nextRevision,
+      fields: [
+        ...nextSchema.fields.map(({ hidden: _hidden, ...field }) => field),
+        { name: "summary", type: "text" },
+      ],
+      indexes: nextSchema.indexes,
+    });
+    assert.equal(additions.status, 200);
+    const {
+      items: [latest],
+    } = await (await list("notes")).json();
+    assert.equal(Object.hasOwn(latest, "rating"), false);
+    assert.equal(latest.summary, null);
   } finally {
     await worker.dispose();
   }
@@ -629,7 +703,7 @@ test("a schema save adds fields and indexes without changing existing records", 
     email: "schema-editor@example.test",
     password: randomBytes(24).toString("base64url"),
   };
-  const title = { name: "title", type: "text", required: true, public: true };
+  const title = { name: "title", type: "text", required: true, hidden: false };
   const oldIndex = { name: "idx_notes_created", fields: ["created_at"] };
   const send = async (worker, method, path, body, token) =>
     worker.fetch(new URL(path, await worker.url), {
@@ -733,7 +807,7 @@ test("a schema save adds fields and indexes without changing existing records", 
         expected,
       );
     }
-    const body = { name: "body", type: "text", public: true };
+    const body = { name: "body", type: "text", hidden: false };
     const titleIndex = { name: "idx_notes_title", fields: ["title"] };
     const update = {
       id: "edit-notes",
@@ -791,7 +865,7 @@ test("a schema save adds fields and indexes without changing existing records", 
     assert.equal(exported.headers.get("Cache-Control"), "no-store");
     const snapshot = await exported.json();
     assert.deepEqual(snapshot, {
-      version: 1,
+      version: 2,
       collections: [result.collection],
     });
     assert.deepEqual(await (await exportSchema(token)).json(), snapshot);
@@ -908,7 +982,7 @@ test("a portable schema imports atomically and preserves destination-only defini
       (
         await send("POST", snapshotPath, {
           ...initial,
-          snapshot: { ...snapshot, version: 2 },
+          snapshot: { ...snapshot, version: 1 },
         })
       ).status,
       400,
@@ -939,7 +1013,7 @@ test("a portable schema imports atomically and preserves destination-only defini
       name: "local_note",
       type: "text",
       required: false,
-      public: false,
+      hidden: true,
     };
     const localIndex = {
       name: "idx_local_note",
@@ -962,14 +1036,14 @@ test("a portable schema imports atomically and preserves destination-only defini
       ...notes,
       fields: [
         ...notes.fields,
-        { name: "body", type: "text", required: false, public: false },
+        { name: "body", type: "text", required: false, hidden: true },
       ],
     };
     const tags = { name: "tags", kind: "base", fields: [], indexes: [] };
     const update = {
       id: "import-more",
       parentRevision: "add-local",
-      snapshot: { version: 1, collections: [extendedNotes, tags] },
+      snapshot: { version: 2, collections: [extendedNotes, tags] },
     };
     const before = await (await send("GET", snapshotPath)).json();
     assert.equal(
@@ -986,7 +1060,7 @@ test("a portable schema imports atomically and preserves destination-only defini
         await send("POST", snapshotPath, {
           ...update,
           snapshot: {
-            version: 1,
+            version: 2,
             collections: [
               extendedNotes,
               {
@@ -1009,7 +1083,7 @@ test("a portable schema imports atomically and preserves destination-only defini
       applied: true,
     });
     assert.deepEqual(await (await send("GET", snapshotPath)).json(), {
-      version: 1,
+      version: 2,
       collections: [
         {
           ...extendedNotes,
@@ -1077,6 +1151,7 @@ test("upgrading an existing bootstrap installs the current catalog, sessions, an
     "0002_catalog_and_sessions.sql",
     "0003_admin_name.sql",
     "0004_require_admin_name.sql",
+    "0005_compact_schema_ledger.sql",
   ]) {
     await copyFile(
       join("migrations", migration),
@@ -1084,14 +1159,14 @@ test("upgrading an existing bootstrap installs the current catalog, sessions, an
     );
   }
   await applyLocalMigrations(persist, originalConfig);
-  const beforeLedgerUpgrade = await startLocalWorker(persist);
+  const beforeVisibilityUpgrade = await startLocalWorker(persist);
   try {
-    const readiness = await beforeLedgerUpgrade.fetch(
-      new URL("/ready", await beforeLedgerUpgrade.url),
+    const readiness = await beforeVisibilityUpgrade.fetch(
+      new URL("/ready", await beforeVisibilityUpgrade.url),
     );
     assert.equal(readiness.status, 503);
   } finally {
-    await beforeLedgerUpgrade.dispose();
+    await beforeVisibilityUpgrade.dispose();
   }
 
   await applyLocalMigrations(persist);
@@ -1115,7 +1190,7 @@ test("upgrading an existing bootstrap installs the current catalog, sessions, an
   assert.deepEqual(JSON.parse(stdout)[0].results, [
     {
       fields:
-        '[{"name":"email","type":"text","required":true,"unique":true},{"name":"name","type":"text","required":true,"public":true}]',
+        '[{"name":"email","type":"text","required":true,"unique":true,"hidden":true},{"name":"name","type":"text","required":true,"hidden":false}]',
       indexes: "[]",
       admins: 0,
       sessions: 0,

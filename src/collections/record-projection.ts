@@ -24,8 +24,8 @@ export function projectCollectionRecord(
       field !== null &&
       "name" in field &&
       typeof field.name === "string" &&
-      "public" in field &&
-      field.public === true
+      "hidden" in field &&
+      field.hidden === false
     ) {
       publicFields.set(field.name, "type" in field && field.type === "boolean");
     }

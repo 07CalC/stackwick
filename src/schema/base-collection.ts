@@ -11,7 +11,7 @@ export interface FieldDefinition {
   name: string;
   type: ScalarType;
   required: boolean;
-  public: boolean;
+  hidden: boolean;
 }
 
 interface IndexDefinition {
@@ -30,6 +30,11 @@ export interface BaseCollectionDefinition {
 export interface BaseCollectionSchema
   extends SchemaApplyIdentity,
     BaseCollectionDefinition {}
+
+export interface BaseCollectionUpdate {
+  schema: BaseCollectionSchema;
+  explicitVisibility: ReadonlySet<string>;
+}
 
 const builtInFields = ["id", "created_at", "updated_at"];
 
@@ -76,8 +81,8 @@ function isSchemaName(value: unknown): value is string {
 }
 
 function parseField(input: unknown): FieldDefinition | null {
-  if (!hasOnlyKeys(input, ["name", "type", "required", "public"])) return null;
-  const { name, type, required = false, public: isPublic = false } = input;
+  if (!hasOnlyKeys(input, ["name", "type", "required", "hidden"])) return null;
+  const { name, type, required = false, hidden = false } = input;
   if (
     !isSchemaName(name) ||
     name === "rowid" ||
@@ -85,11 +90,11 @@ function parseField(input: unknown): FieldDefinition | null {
     typeof type !== "string" ||
     !Object.hasOwn(scalarTypes, type) ||
     typeof required !== "boolean" ||
-    typeof isPublic !== "boolean"
+    typeof hidden !== "boolean"
   ) {
     return null;
   }
-  return { name, type: type as ScalarType, required, public: isPublic };
+  return { name, type: type as ScalarType, required, hidden };
 }
 
 function parseIndex(
@@ -177,7 +182,7 @@ export function parseBaseCollectionDefinition(
 export function parseBaseCollectionUpdate(
   name: string,
   input: unknown,
-): BaseCollectionSchema | null {
+): BaseCollectionUpdate | null {
   if (
     !hasOnlyKeys(input, ["id", "parentRevision", "fields", "indexes"]) ||
     !Array.isArray(input.fields) ||
@@ -185,7 +190,14 @@ export function parseBaseCollectionUpdate(
   ) {
     return null;
   }
-  return parseBaseCollectionCreate({ ...input, name, kind: "base" });
+  const schema = parseBaseCollectionCreate({ ...input, name, kind: "base" });
+  if (!schema) return null;
+  const explicitVisibility = new Set<string>();
+  for (const [index, field] of schema.fields.entries()) {
+    if (Object.hasOwn(input.fields[index], "hidden"))
+      explicitVisibility.add(field.name);
+  }
+  return { schema, explicitVisibility };
 }
 
 function compileColumn(field: FieldDefinition): string {
@@ -244,8 +256,20 @@ export function compileBaseCollectionUpdate(
   indexNames: string[];
 } | null {
   const preserveUnmentioned = mode === "snapshot";
+  const desiredVisibility = new Map(
+    desired.fields.map(({ name, hidden }) => [name, hidden]),
+  );
+  const existingFields = preserveUnmentioned
+    ? current.fields
+    : current.fields.map((field) => ({
+        ...field,
+        hidden: desiredVisibility.get(field.name) ?? field.hidden,
+      }));
+  const visibilityChanged = existingFields.some(
+    (field, index) => field.hidden !== current.fields[index].hidden,
+  );
   const fields = findAdditions(
-    current.fields,
+    existingFields,
     desired.fields,
     preserveUnmentioned,
   );
@@ -258,14 +282,16 @@ export function compileBaseCollectionUpdate(
     !fields ||
     !indexes ||
     fields.some((field) => field.required) ||
-    (!preserveUnmentioned && fields.length + indexes.length === 0)
+    (!preserveUnmentioned &&
+      !visibilityChanged &&
+      fields.length + indexes.length === 0)
   )
     return null;
 
   return {
     collection: {
       ...desired,
-      fields: [...current.fields, ...fields],
+      fields: [...existingFields, ...fields],
       indexes: [...current.indexes, ...indexes],
     },
     statements: [

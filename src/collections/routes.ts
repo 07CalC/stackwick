@@ -244,6 +244,8 @@ collectionRoutes.get("/:collection/records", async (context) => {
       context.req.param("collection"),
       page,
     );
+    if (records === "schema_conflict")
+      return context.json({ error: "schema_conflict" }, 409);
     if (!records) return context.json({ error: "collection_not_found" }, 404);
     return context.json(records);
   } catch {

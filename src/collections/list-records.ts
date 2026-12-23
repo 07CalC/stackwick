@@ -1,5 +1,6 @@
 import type { CollectionSchemaDatabase } from "../schema/apply-base-collection";
 import { parseBaseCollectionDefinition } from "../schema/base-collection";
+import { currentSchemaRevisionSql } from "../schema/revision";
 import { readCollectionCatalog } from "./catalog";
 import type { RecordPage } from "./record-pagination";
 import {
@@ -21,8 +22,9 @@ export async function listCollectionRecords(
   db: CollectionSchemaDatabase,
   name: string,
   { page, perPage, offset }: RecordPage,
-): Promise<RecordList | null> {
+): Promise<RecordList | "schema_conflict" | null> {
   const {
+    revision,
     collections: [catalog],
   } = await readCollectionCatalog(db, name);
   if (!catalog) return null;
@@ -38,7 +40,7 @@ export async function listCollectionRecords(
     // Select only known account fields even if the system catalog is misconfigured.
     publicFields = ["name", "email"].filter((name) =>
       catalog.fields.some(
-        (field) => field.name === name && field.public === true,
+        (field) => field.name === name && field.hidden === false,
       ),
     );
   } else if (catalog.kind === "base" && !catalog.isSystem) {
@@ -47,7 +49,7 @@ export async function listCollectionRecords(
     if (!collection) throw new Error("Invalid applied collection");
     table = collection.name;
     publicFields = collection.fields
-      .filter((field) => field.public)
+      .filter((field) => !field.hidden)
       .map((field) => field.name);
   } else {
     return null;
@@ -57,18 +59,25 @@ export async function listCollectionRecords(
     .map((column) => `"${column}"`)
     .join(", ");
   const [count, records] = await db.batch([
-    db.prepare(`SELECT count(*) AS totalItems FROM "${table}"`),
+    db.prepare(
+      `SELECT count(*) AS totalItems, ${currentSchemaRevisionSql} AS revision FROM "${table}"`,
+    ),
     db
       .prepare(`
         SELECT ${columns} FROM "${table}"
+        WHERE ${currentSchemaRevisionSql} = ?
         ORDER BY created_at DESC, id ASC
         LIMIT ? OFFSET ?
       `)
-      .bind(perPage, offset),
+      .bind(revision, perPage, offset),
   ]);
-  const totalItems = (count.results[0] as { totalItems: number } | undefined)
-    ?.totalItems;
-  if (totalItems === undefined) throw new Error("Record count is unavailable");
+  const totals = count.results[0] as
+    | { totalItems: number; revision: string }
+    | undefined;
+  if (!totals) throw new Error("Record count is unavailable");
+  // A schema save may have changed which columns can be returned.
+  if (totals.revision !== revision) return "schema_conflict";
+  const { totalItems } = totals;
   const items = (records.results as ProjectedRecord[]).map((row) =>
     projectCollectionRecord(catalog.fields, row),
   );

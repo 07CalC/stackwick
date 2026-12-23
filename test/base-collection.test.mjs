@@ -14,7 +14,7 @@ const request = {
   kind: "base",
   fields: [
     { name: "title", type: "text", required: true },
-    { name: "done", type: "boolean", public: true },
+    { name: "done", type: "boolean", hidden: false },
     { name: "priority", type: "integer" },
     { name: "weight", type: "real" },
   ],
@@ -32,7 +32,7 @@ test("base collection definitions compile deterministically to typed DDL", () =>
     name: "title",
     type: "text",
     required: true,
-    public: false,
+    hidden: false,
   });
 });
 
@@ -43,7 +43,8 @@ test("collection definitions reject reserved names, invalid fields, and invalid 
     { ...request, name: "d1_migrations" },
     { ...request, fields: [{ name: "id", type: "text" }] },
     { ...request, fields: [{ name: "title", type: "toString" }] },
-    { ...request, fields: [{ name: "title", type: "text", public: "true" }] },
+    { ...request, fields: [{ name: "title", type: "text", hidden: "true" }] },
+    { ...request, fields: [{ name: "title", type: "text", public: true }] },
     { ...request, indexes: [{ name: "idx_tasks_extra", fields: ["missing"] }] },
     {
       ...request,
@@ -54,9 +55,24 @@ test("collection definitions reject reserved names, invalid fields, and invalid 
   }
 });
 
+test("editing field visibility changes only the catalog definition", () => {
+  const current = parseBaseCollectionCreate(request);
+  assert.ok(current);
+  const desired = {
+    ...current,
+    fields: current.fields.map((field) =>
+      field.name === "title" ? { ...field, hidden: true } : field,
+    ),
+  };
+  const update = compileBaseCollectionUpdate(current, desired);
+  assert.deepEqual(update?.statements, []);
+  assert.deepEqual(update?.collection.fields, desired.fields);
+  assert.equal(compileBaseCollectionUpdate(current, desired, "snapshot"), null);
+});
+
 test("schema updates derive only compatible additions from the full definition", () => {
   const current = parseBaseCollectionCreate(request);
-  const details = { name: "details", type: "text", public: true };
+  const details = { name: "details", type: "text", hidden: false };
   const detailsIndex = { name: "idx_tasks_details", fields: ["details"] };
   const update = {
     id: "update-tasks",
@@ -67,7 +83,7 @@ test("schema updates derive only compatible additions from the full definition",
   const desired = parseBaseCollectionUpdate("tasks", update);
   assert.ok(current);
   assert.ok(desired);
-  const delta = compileBaseCollectionUpdate(current, desired);
+  const delta = compileBaseCollectionUpdate(current, desired.schema);
   assert.deepEqual(delta?.statements, [
     'ALTER TABLE "tasks" ADD COLUMN "details" TEXT',
     'CREATE INDEX "idx_tasks_details" ON "tasks" ("details")',
@@ -97,7 +113,10 @@ test("schema updates derive only compatible additions from the full definition",
   ]) {
     const incompatible = parseBaseCollectionUpdate("tasks", definition);
     assert.ok(incompatible);
-    assert.equal(compileBaseCollectionUpdate(current, incompatible), null);
+    assert.equal(
+      compileBaseCollectionUpdate(current, incompatible.schema),
+      null,
+    );
   }
 });
 
