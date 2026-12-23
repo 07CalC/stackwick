@@ -2,6 +2,13 @@
 
 ## Collection records
 
+A collection has a name, a kind, typed field definitions, and managed indexes. The applied catalog defines the writable fields and the fields visible in record responses. Each collection maps to a D1 table.
+
+| Kind | Records | API operations |
+| --- | --- | --- |
+| Base | Application data | Record CRUD |
+| Auth | Accounts scoped to the collection | Record CRUD, email/password login, `me`, logout |
+
 | Route | Method | Operation |
 | --- | --- | --- |
 | `/api/collections/:collection/records` | `GET` | List |
@@ -16,8 +23,8 @@
 
 ## Auth and superusers
 
-- `__admins` is a reserved system auth collection, using the same email/password authentication as ordinary auth collections. A server-resolved session identifies the collection and record; admin status never comes from a caller-supplied field or an email match.
-- Superusers bypass collection API rules, can create more admins, and can inspect and revoke sessions. The system's schemas and invariants are not mutable through generic record updates. Use typed operations for credential, session, and schema changes. No API returns password verifiers or stored session verifiers or accepts caller-assigned session identities.
+- A server-resolved session identifies an auth collection and a live account record. A session for the reserved system auth collection `__admins` grants superuser authority. Ordinary auth sessions are limited to their own account and session operations in v0.1.
+- Superusers bypass collection API rules and may manage records, add admins, create ordinary auth accounts, and inspect and revoke sessions. They use typed operations for credential, session, and schema changes. The server assigns session identities and keeps credential and session verifiers private. System collection invariants apply to every request, including superuser requests.
 - First-admin setup requires an operator-provided secret and an atomic first-admin check. No seeded remote account. Use maintained password-storage implementations and verify chosen secure settings on the intended Workers plan. No password, verifier, or session credential in logs. Session expiry/revocation is enforced server-side; same-origin dashboard cookie writes need CSRF protection.
 - Admin creation uses `POST /api/collections/__admins/records`. It requires a live admin session or the Worker setup secret while the admin collection is empty. The setup secret is a bearer credential scoped to this operation. The response is `201` with `{"created":true}`. A valid setup token used after an admin exists, or an attempt to reuse an admin email, yields `409`.
 - Admin creation and `POST /api/collections/__admins/auth/login` take a JSON body with `email` and `password`. Email is trimmed and lowercased. Passwords are preserved as entered and require at least 15 Unicode code points and at most 1,024 UTF-8 bytes. Admin login returns `token` and `expiresAt` in Unix seconds. The bearer session lasts one hour.
@@ -32,8 +39,6 @@
 - `__collections` describes the applied state. `__migrations` is Stackwick's own append-only history with exact canonical migration payloads. Cloudflare bootstrap bookkeeping is separate.
 - The catalog stores `fields` and `indexes` as JSON arrays of structured definitions. Built-in record columns are implicit. The `indexes` array describes explicitly managed indexes. Private auth columns and session storage stay outside the record catalog.
 - A migration file carries a format version, stable ID, parent revision, and typed operations. Validate allowed operations and identifiers, compile deterministic SQL, and bind values. No arbitrary SQL, executable migration files, or direct metadata writes.
-- Runtime flow is explicit **plan → apply → export**. Apply requires an admin and revalidates the expected parent **within** the atomic write. An outdated plan or a repeated ID with different content must not take effect; a retry of identical applied content must not reapply DDL.
-- DDL, catalog updates, and the migration ledger commit or roll back together. A useful revision check must actually abort the write on a mismatch. Verify failure and competing writers on real D1 before calling this safe.
+- Runtime flow is explicit **plan → apply → export**. Supported changes create a base or auth collection, add a nullable field, or add an index. Apply requires an admin and revalidates the expected parent **within** the atomic write. Reject an outdated plan or a repeated ID with different content. A retry of identical applied content leaves the applied schema and history intact.
+- DDL, catalog updates, and the migration ledger commit or roll back together. A useful revision check must actually abort the write on a mismatch. Verify failure and competing writers on real D1 before calling this safe. [Cloudflare D1 atomic batches](https://developers.cloudflare.com/d1/worker-api/d1-database/#batch)
 - Catalog export produces a snapshot or a diff against a known baseline; history export round-trips the original canonical payload. Diverging local and remote histories stop for review rather than overwriting each other. Keep records, credentials, admin accounts, and sessions out of both outputs.
-
-References: [PocketBase collections](https://pocketbase.io/docs/collections/), [PocketBase migrations](https://pocketbase.io/docs/js-migrations/), and [Cloudflare D1 atomic batches](https://developers.cloudflare.com/d1/worker-api/d1-database/#batch).

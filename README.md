@@ -4,7 +4,13 @@ An open-source backend you deploy to your own Cloudflare account.
 
 **Status** · Early v0.1 scaffold with a Worker, D1 bootstrap, readiness, admin account creation, and admin session endpoints. Other collection operations are pending. v0.1 is a proof of concept for development use.
 
-Stackwick puts collections, auth, a REST API, and a small operator dashboard behind one Cloudflare Worker and one D1 database. Operators own their deployment; Stackwick does not run a control plane for it. The backend is standalone. The separate CLI is optional and delegates to the backend project's tools.
+The v0.1 design puts a collection API and a same-origin operator dashboard behind one Cloudflare Worker and one D1 database. Operators own the deployment. The standalone backend provides its own project tools, which the optional CLI uses.
+
+## v0.1 features
+
+- **Collections.** Base collections store application data. Auth collections store accounts and support email/password login, `me`, and server-side logout. Each collection has a typed schema and uses the same record API for list, view, create, update, and delete.
+- **Administration.** Accounts in the system auth collection `__admins` have superuser access. Admins manage collection records, create accounts and other admins, and inspect and revoke sessions. The dashboard uses the same API as other clients.
+- **Schema changes.** Admins can plan and apply changes to create collections, add nullable fields, and add indexes. The catalog and migration history can be exported to reproduce the schema in another instance.
 
 ## Run locally
 
@@ -40,6 +46,6 @@ To sign out, send `POST /api/collections/__admins/auth/logout` with the current 
 
 - [v0.1 product scope and release gates](docs/v0.1.md)
 - [Architecture and dependency boundaries](docs/architecture.md)
-- [Auth and migration contracts](docs/contracts.md)
+- [Collection, auth, and migration contracts](docs/contracts.md)
 - [Contributing and verification](CONTRIBUTING.md)
 - [Instructions for coding agents](AGENTS.md)
