@@ -395,6 +395,171 @@ test("an admin can create a collection with one atomic schema save", async (t) =
   ]);
 });
 
+test("a schema save adds fields and indexes without changing existing records", async (t) => {
+  const persist = await mkdtemp(join(tmpdir(), "stackwick-schema-update-"));
+  t.after(() => rm(persist, { recursive: true, force: true }));
+  await applyLocalMigrations(persist);
+
+  const secret = randomBytes(32).toString("base64url");
+  const credentials = {
+    email: "schema-editor@example.test",
+    password: randomBytes(24).toString("base64url"),
+  };
+  const title = { name: "title", type: "text", required: true, public: true };
+  const oldIndex = { name: "idx_notes_created", fields: ["created_at"] };
+  const send = async (worker, method, path, body, token) =>
+    worker.fetch(new URL(path, await worker.url), {
+      method,
+      headers: {
+        "Content-Type": "application/json",
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      },
+      body: JSON.stringify(body),
+    });
+
+  const setupWorker = await startLocalWorker(persist, {
+    STACKWICK_SETUP_SECRET: { type: "secret_text", value: secret },
+  });
+  let token;
+  try {
+    assert.equal(
+      (
+        await send(
+          setupWorker,
+          "POST",
+          "/api/collections/__admins/records",
+          {
+            ...credentials,
+            name: "Schema Editor",
+          },
+          secret,
+        )
+      ).status,
+      201,
+    );
+    const login = await send(
+      setupWorker,
+      "POST",
+      "/api/collections/__admins/auth/login",
+      credentials,
+    );
+    assert.equal(login.status, 200);
+    ({ token } = await login.json());
+    assert.equal(
+      (
+        await send(
+          setupWorker,
+          "POST",
+          "/api/collections",
+          {
+            id: "create-notes",
+            parentRevision: "root",
+            name: "notes",
+            kind: "base",
+            fields: [title],
+            indexes: [oldIndex],
+          },
+          token,
+        )
+      ).status,
+      201,
+    );
+  } finally {
+    await setupWorker.dispose();
+  }
+
+  const query = (command) =>
+    run("wrangler", [
+      "d1",
+      "execute",
+      "DB",
+      "--local",
+      "--persist-to",
+      persist,
+      "--json",
+      "--command",
+      command,
+    ]);
+  await query(`INSERT INTO notes (id, created_at, updated_at, title) VALUES
+    ('one', '2026-01-01', '2026-01-01', 'Shared'),
+    ('two', '2026-01-02', '2026-01-02', 'Shared')`);
+
+  const worker = await startLocalWorker(persist);
+  try {
+    const body = { name: "body", type: "text", public: true };
+    const titleIndex = { name: "idx_notes_title", fields: ["title"] };
+    const update = {
+      id: "edit-notes",
+      parentRevision: "create-notes",
+      fields: [title, body],
+      indexes: [oldIndex, titleIndex],
+    };
+    const patch = (definition, bearer = token) =>
+      send(worker, "PATCH", "/api/collections/notes", definition, bearer);
+
+    assert.equal(
+      (
+        await patch({
+          ...update,
+          indexes: [oldIndex, { ...titleIndex, unique: true }],
+        })
+      ).status,
+      409,
+    );
+    assert.equal((await patch({ ...update, fields: [body] })).status, 400);
+    assert.equal(
+      (await patch({ ...update, indexes: [titleIndex] })).status,
+      400,
+    );
+    assert.equal(
+      (await patch({ ...update, fields: [title, { ...body, required: true }] }))
+        .status,
+      400,
+    );
+    assert.equal((await patch(update, secret)).status, 401);
+    const saved = await patch(update);
+    assert.equal(saved.status, 200);
+    const result = await saved.json();
+    assert.equal(result.revision, "edit-notes");
+    assert.deepEqual(result.collection, {
+      name: "notes",
+      kind: "base",
+      fields: [title, { ...body, required: false }],
+      indexes: [
+        { ...oldIndex, unique: false },
+        { ...titleIndex, unique: false },
+      ],
+    });
+    assert.equal((await patch(update)).status, 409);
+  } finally {
+    await worker.dispose();
+  }
+
+  const { stdout } = await query(`SELECT id, title, body,
+    (SELECT name FROM pragma_index_info('idx_notes_title')) AS indexed_field,
+    (SELECT "unique" FROM pragma_index_list('notes') WHERE name = 'idx_notes_title') AS index_unique,
+    (SELECT count(*) FROM __migrations) AS applies
+    FROM notes ORDER BY id`);
+  assert.deepEqual(JSON.parse(stdout)[0].results, [
+    {
+      id: "one",
+      title: "Shared",
+      body: null,
+      indexed_field: "title",
+      index_unique: 0,
+      applies: 2,
+    },
+    {
+      id: "two",
+      title: "Shared",
+      body: null,
+      indexed_field: "title",
+      index_unique: 0,
+      applies: 2,
+    },
+  ]);
+});
+
 test("readiness requires an explicitly bootstrapped D1 database", async (t) => {
   const persist = await mkdtemp(join(tmpdir(), "stackwick-d1-"));
   t.after(() => rm(persist, { recursive: true, force: true }));

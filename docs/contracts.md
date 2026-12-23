@@ -61,3 +61,9 @@ A collection has a name, a kind, typed field definitions, and managed indexes. T
 Use `root` before the first runtime schema apply. A successful create returns `201` with the applied `collection` and its `revision`, which is the apply ID. Invalid definitions yield `400`. Names of collections, fields, and indexes use lowercase letters, digits, and underscores, starting with a letter. Reserved database and record names are rejected. Index names are unique within the database, and indexes can reference built-in or declared fields.
 
 Fields support `text`, `integer`, `real`, and `boolean`. Omitted `fields` or `indexes` are empty. Field flags `required` and `public` and index flag `unique` default to `false`.
+
+### Update a base collection
+
+`PATCH /api/collections/:collection` takes an apply `id`, the current `parentRevision`, and the complete edited `fields` and `indexes` arrays. Include every existing field and index with its current definition. The Worker derives additions and appends them to the catalog in the order submitted. New fields must be nullable. An index can reference a field added in the same save.
+
+Success returns `200` with the updated `collection` and `revision`. An unchanged definition or one that removes or modifies an existing field or index returns `400`. An unknown base collection yields `404`. A stale revision, reused apply ID, or index conflict yields `409`. A failed save preserves the previous schema and records.

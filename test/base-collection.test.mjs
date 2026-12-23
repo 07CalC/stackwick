@@ -2,7 +2,9 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
   compileBaseCollection,
+  compileBaseCollectionUpdate,
   parseBaseCollectionCreate,
+  parseBaseCollectionUpdate,
 } from "../src/schema/base-collection.ts";
 
 const request = {
@@ -49,5 +51,52 @@ test("collection definitions reject reserved names, invalid fields, and invalid 
     },
   ]) {
     assert.equal(parseBaseCollectionCreate(input), null);
+  }
+});
+
+test("schema updates derive only compatible additions from the full definition", () => {
+  const current = parseBaseCollectionCreate(request);
+  const details = { name: "details", type: "text", public: true };
+  const detailsIndex = { name: "idx_tasks_details", fields: ["details"] };
+  const update = {
+    id: "update-tasks",
+    parentRevision: request.id,
+    fields: [...request.fields, details],
+    indexes: [...request.indexes, detailsIndex],
+  };
+  const desired = parseBaseCollectionUpdate("tasks", update);
+  assert.ok(current);
+  assert.ok(desired);
+  const delta = compileBaseCollectionUpdate(current, desired);
+  assert.deepEqual(delta?.statements, [
+    'ALTER TABLE "tasks" ADD COLUMN "details" TEXT',
+    'CREATE INDEX "idx_tasks_details" ON "tasks" ("details")',
+  ]);
+  assert.deepEqual(
+    delta?.collection.fields.slice(0, current.fields.length),
+    current.fields,
+  );
+
+  for (const definition of [
+    { ...update, fields: [...request.fields, { ...details, required: true }] },
+    {
+      ...update,
+      fields: [
+        { ...request.fields[0], type: "integer" },
+        ...request.fields.slice(1),
+        details,
+      ],
+    },
+    { ...update, fields: [...request.fields.slice(0, -1), details] },
+    { ...update, indexes: [detailsIndex] },
+    {
+      ...update,
+      indexes: [{ ...request.indexes[0], unique: false }, detailsIndex],
+    },
+    { ...update, fields: request.fields, indexes: request.indexes },
+  ]) {
+    const incompatible = parseBaseCollectionUpdate("tasks", definition);
+    assert.ok(incompatible);
+    assert.equal(compileBaseCollectionUpdate(current, incompatible), null);
   }
 });

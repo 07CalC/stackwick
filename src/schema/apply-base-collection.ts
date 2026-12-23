@@ -1,7 +1,9 @@
 import { type AdminDatabase, liveAdminSessions } from "../auth/admins";
 import {
-  type BaseCollectionCreate,
+  type BaseCollectionSchema,
   compileBaseCollection,
+  compileBaseCollectionUpdate,
+  parseBaseCollectionCreate,
 } from "./base-collection";
 
 interface SchemaStatement {
@@ -14,7 +16,13 @@ export interface CollectionSchemaDatabase extends AdminDatabase {
   batch(statements: SchemaStatement[]): Promise<unknown>;
 }
 
-type ApplyResult = "created" | "unauthorized" | "conflict";
+type SchemaConflict = "unauthorized" | "conflict";
+
+interface SchemaWrites {
+  statements: SchemaStatement[];
+  newObjects: string[];
+  newCollection?: string;
+}
 
 const currentRevision = `COALESCE(
   (SELECT id FROM __migrations ORDER BY sequence DESC LIMIT 1),
@@ -23,11 +31,91 @@ const currentRevision = `COALESCE(
 
 export async function applyBaseCollection(
   db: CollectionSchemaDatabase,
-  collection: BaseCollectionCreate,
+  collection: BaseCollectionSchema,
   sessionId: string,
-): Promise<ApplyResult> {
-  const { id, parentRevision, name, kind, fields, indexes } = collection;
-  const schema = compileBaseCollection(collection);
+): Promise<"created" | SchemaConflict> {
+  const { name, kind, fields, indexes } = collection;
+  const result = await applySchemaWrites(db, collection, sessionId, {
+    statements: [
+      ...compileBaseCollection(collection).map((sql) => db.prepare(sql)),
+      db
+        .prepare(`
+        INSERT INTO __collections (name, kind, fields, indexes)
+        VALUES (?, ?, ?, ?)
+      `)
+        .bind(name, kind, JSON.stringify(fields), JSON.stringify(indexes)),
+    ],
+    newObjects: [name, ...indexes.map((index) => index.name)],
+    newCollection: name,
+  });
+  return result === "applied" ? "created" : result;
+}
+
+type UpdateResult =
+  | { status: "updated"; collection: BaseCollectionSchema }
+  | { status: "missing" | "invalid" | SchemaConflict };
+
+export async function updateBaseCollection(
+  db: CollectionSchemaDatabase,
+  desired: BaseCollectionSchema,
+  sessionId: string,
+): Promise<UpdateResult> {
+  const current = await db
+    .prepare(`
+    SELECT state.revision, state.reused, collection.fields, collection.indexes
+    FROM (
+      SELECT ${currentRevision} AS revision,
+        EXISTS (SELECT 1 FROM __migrations WHERE id = ?) AS reused
+    ) AS state
+    LEFT JOIN __collections AS collection
+      ON collection.name = ? AND collection.kind = 'base' AND collection.is_system = 0
+  `)
+    .bind(desired.id, desired.name)
+    .first<{
+      revision: string;
+      reused: number;
+      fields: string | null;
+      indexes: string | null;
+    }>();
+  if (!current) throw new Error("Schema state is unavailable");
+  if (current.reused || current.revision !== desired.parentRevision)
+    return { status: "conflict" };
+  if (current.fields === null || current.indexes === null)
+    return { status: "missing" };
+
+  const applied = parseBaseCollectionCreate({
+    ...desired,
+    fields: JSON.parse(current.fields),
+    indexes: JSON.parse(current.indexes),
+  });
+  if (!applied) throw new Error("Invalid applied collection");
+  const update = compileBaseCollectionUpdate(applied, desired);
+  if (!update) return { status: "invalid" };
+
+  const { fields, indexes } = update.collection;
+  const result = await applySchemaWrites(db, desired, sessionId, {
+    statements: [
+      ...update.statements.map((sql) => db.prepare(sql)),
+      db
+        .prepare(`
+        UPDATE __collections SET fields = ?, indexes = ?
+        WHERE name = ? AND kind = 'base' AND is_system = 0
+      `)
+        .bind(JSON.stringify(fields), JSON.stringify(indexes), desired.name),
+    ],
+    newObjects: update.indexNames,
+  });
+  return result === "applied"
+    ? { status: "updated", collection: update.collection }
+    : { status: result };
+}
+
+async function applySchemaWrites(
+  db: CollectionSchemaDatabase,
+  { id, parentRevision }: Pick<BaseCollectionSchema, "id" | "parentRevision">,
+  sessionId: string,
+  { statements, newObjects, newCollection }: SchemaWrites,
+): Promise<"applied" | SchemaConflict> {
   try {
     await db.batch([
       // A failed revision or session check must abort the entire batch.
@@ -39,15 +127,9 @@ export async function applyBaseCollection(
           THEN ? ELSE NULL END)
       `)
         .bind(id, parentRevision, sessionId, parentRevision),
-      ...schema.map((sql) => db.prepare(sql)),
-      db
-        .prepare(`
-        INSERT INTO __collections (name, kind, fields, indexes)
-        VALUES (?, ?, ?, ?)
-      `)
-        .bind(name, kind, JSON.stringify(fields), JSON.stringify(indexes)),
+      ...statements,
     ]);
-    return "created";
+    return "applied";
   } catch (error) {
     const state = await db
       .prepare(`
@@ -62,12 +144,7 @@ export async function applyBaseCollection(
               AND lower(name) IN (SELECT value FROM json_each(?))
           )) AS taken
     `)
-      .bind(
-        sessionId,
-        id,
-        name,
-        JSON.stringify([name, ...indexes.map((index) => index.name)]),
-      )
+      .bind(sessionId, id, newCollection ?? null, JSON.stringify(newObjects))
       .first<{
         authorized: number;
         revision: string;
@@ -78,6 +155,12 @@ export async function applyBaseCollection(
     if (
       state &&
       (state.reused || state.taken || state.revision !== parentRevision)
+    ) {
+      return "conflict";
+    }
+    if (
+      error instanceof Error &&
+      error.message.includes("UNIQUE constraint failed:")
     ) {
       return "conflict";
     }

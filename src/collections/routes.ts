@@ -13,8 +13,12 @@ import {
 import {
   applyBaseCollection,
   type CollectionSchemaDatabase,
+  updateBaseCollection,
 } from "../schema/apply-base-collection";
-import { parseBaseCollectionCreate } from "../schema/base-collection";
+import {
+  parseBaseCollectionCreate,
+  parseBaseCollectionUpdate,
+} from "../schema/base-collection";
 import { projectCollectionRecord } from "./record-projection";
 
 export type CollectionBindings = {
@@ -101,6 +105,57 @@ collectionRoutes.post("/", bodyLimit({ maxSize: 8192 }), async (context) => {
     return context.json({ error: "schema_unavailable" }, 503);
   }
 });
+
+collectionRoutes.patch(
+  "/:collection",
+  bodyLimit({ maxSize: 8192 }),
+  async (context) => {
+    context.header("Cache-Control", "no-store");
+    const token = readBearerToken(context.req.header("Authorization"));
+    try {
+      const session = token
+        ? await resolveAdminSession(context.env.DB, token)
+        : null;
+      if (!session) {
+        context.header("WWW-Authenticate", "Bearer");
+        return context.json({ error: "unauthorized" }, 401);
+      }
+
+      const desired = parseBaseCollectionUpdate(
+        context.req.param("collection"),
+        await context.req.json().catch(() => null),
+      );
+      if (!desired) return context.json({ error: "invalid_collection" }, 400);
+
+      const result = await updateBaseCollection(
+        context.env.DB,
+        desired,
+        session.id,
+      );
+      switch (result.status) {
+        case "updated": {
+          const {
+            id,
+            parentRevision: _parentRevision,
+            ...definition
+          } = result.collection;
+          return context.json({ collection: definition, revision: id });
+        }
+        case "conflict":
+          return context.json({ error: "schema_conflict" }, 409);
+        case "invalid":
+          return context.json({ error: "invalid_collection" }, 400);
+        case "missing":
+          return context.json({ error: "collection_not_found" }, 404);
+        case "unauthorized":
+          context.header("WWW-Authenticate", "Bearer");
+          return context.json({ error: "unauthorized" }, 401);
+      }
+    } catch {
+      return context.json({ error: "schema_unavailable" }, 503);
+    }
+  },
+);
 
 collectionRoutes.post(
   "/:collection/records",

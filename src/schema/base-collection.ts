@@ -20,7 +20,7 @@ interface IndexDefinition {
   unique: boolean;
 }
 
-export interface BaseCollectionCreate {
+export interface BaseCollectionSchema {
   id: string;
   parentRevision: string;
   name: string;
@@ -97,7 +97,7 @@ function parseIndex(
 
 export function parseBaseCollectionCreate(
   input: unknown,
-): BaseCollectionCreate | null {
+): BaseCollectionSchema | null {
   if (
     !hasOnlyKeys(input, [
       "id",
@@ -150,26 +150,96 @@ export function parseBaseCollectionCreate(
   };
 }
 
+export function parseBaseCollectionUpdate(
+  name: string,
+  input: unknown,
+): BaseCollectionSchema | null {
+  if (
+    !hasOnlyKeys(input, ["id", "parentRevision", "fields", "indexes"]) ||
+    !Array.isArray(input.fields) ||
+    !Array.isArray(input.indexes)
+  ) {
+    return null;
+  }
+  return parseBaseCollectionCreate({ ...input, name, kind: "base" });
+}
+
+function compileColumn(field: FieldDefinition): string {
+  const name = `"${field.name}"`;
+  const required = field.required ? " NOT NULL" : "";
+  const check = field.type === "boolean" ? ` CHECK (${name} IN (0, 1))` : "";
+  return `${name} ${scalarTypes[field.type]}${required}${check}`;
+}
+
+function compileIndex(collection: string, index: IndexDefinition): string {
+  const fields = index.fields.map((field) => `"${field}"`).join(", ");
+  return `CREATE ${index.unique ? "UNIQUE " : ""}INDEX "${index.name}" ON "${collection}" (${fields})`;
+}
+
 export function compileBaseCollection(
-  collection: BaseCollectionCreate,
+  collection: BaseCollectionSchema,
 ): string[] {
   const columns = [
     '"id" TEXT PRIMARY KEY NOT NULL',
     '"created_at" TEXT NOT NULL',
     '"updated_at" TEXT NOT NULL',
+    ...collection.fields.map(compileColumn),
   ];
-  for (const field of collection.fields) {
-    const name = `"${field.name}"`;
-    const required = field.required ? " NOT NULL" : "";
-    const check = field.type === "boolean" ? ` CHECK (${name} IN (0, 1))` : "";
-    columns.push(`${name} ${scalarTypes[field.type]}${required}${check}`);
-  }
-
   return [
     `CREATE TABLE "${collection.name}" (${columns.join(", ")}) STRICT`,
-    ...collection.indexes.map(({ name, fields, unique }) => {
-      const columns = fields.map((field) => `"${field}"`).join(", ");
-      return `CREATE ${unique ? "UNIQUE " : ""}INDEX "${name}" ON "${collection.name}" (${columns})`;
-    }),
+    ...collection.indexes.map((index) => compileIndex(collection.name, index)),
   ];
+}
+
+function findAdditions<T extends { name: string }>(
+  current: T[],
+  desired: T[],
+): T[] | null {
+  const existing = new Map(current.map((entry) => [entry.name, entry]));
+  const additions: T[] = [];
+  for (const entry of desired) {
+    const previous = existing.get(entry.name);
+    if (!previous) additions.push(entry);
+    else {
+      // Both lists have been normalized by the same catalog parser.
+      if (JSON.stringify(previous) !== JSON.stringify(entry)) return null;
+      existing.delete(entry.name);
+    }
+  }
+  return existing.size === 0 ? additions : null;
+}
+
+export function compileBaseCollectionUpdate(
+  current: BaseCollectionSchema,
+  desired: BaseCollectionSchema,
+): {
+  collection: BaseCollectionSchema;
+  statements: string[];
+  indexNames: string[];
+} | null {
+  const fields = findAdditions(current.fields, desired.fields);
+  const indexes = findAdditions(current.indexes, desired.indexes);
+  if (
+    !fields ||
+    !indexes ||
+    fields.some((field) => field.required) ||
+    fields.length + indexes.length === 0
+  )
+    return null;
+
+  return {
+    collection: {
+      ...desired,
+      fields: [...current.fields, ...fields],
+      indexes: [...current.indexes, ...indexes],
+    },
+    statements: [
+      ...fields.map(
+        (field) =>
+          `ALTER TABLE "${desired.name}" ADD COLUMN ${compileColumn(field)}`,
+      ),
+      ...indexes.map((index) => compileIndex(desired.name, index)),
+    ],
+    indexNames: indexes.map((index) => index.name),
+  };
 }
