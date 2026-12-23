@@ -18,7 +18,7 @@ interface SchemaStatement {
 
 export interface CollectionSchemaDatabase extends AdminDatabase {
   prepare(sql: string): SchemaStatement;
-  batch(statements: SchemaStatement[]): Promise<unknown>;
+  batch(statements: SchemaStatement[]): Promise<{ results: unknown[] }[]>;
 }
 
 type SchemaConflict = "unauthorized" | "conflict";

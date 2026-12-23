@@ -562,6 +562,37 @@ test("an admin can create a base record using its applied field definitions", as
       assert.equal((await create(invalid)).status, 400);
     }
     assert.equal((await create(input)).status, 409);
+    const list = (collection, bearer = token, query = "") =>
+      worker.fetch(
+        new URL(`/api/collections/${collection}/records${query}`, origin),
+        {
+          headers: { Authorization: `Bearer ${bearer}` },
+        },
+      );
+    const page = await list("notes");
+    assert.equal(page.status, 200);
+    assert.deepEqual(await page.json(), {
+      page: 1,
+      perPage: 25,
+      totalItems: 1,
+      totalPages: 1,
+      items: [record],
+    });
+    assert.equal((await list("notes", secret)).status, 401);
+    const admins = await list("__admins");
+    assert.equal(admins.status, 200);
+    const adminPage = await admins.json();
+    assert.equal(adminPage.totalItems, 1);
+    assert.equal(adminPage.items[0].name, "Records Admin");
+    assert.deepEqual(Object.keys(adminPage.items[0]).sort(), [
+      "created_at",
+      "id",
+      "name",
+      "updated_at",
+    ]);
+    assert.equal((await list("missing")).status, 404);
+    assert.equal((await list("notes", token, "?page=0")).status, 400);
+    assert.equal((await list("notes", token, "?perPage=101")).status, 400);
   } finally {
     await worker.dispose();
   }
@@ -675,10 +706,33 @@ test("a schema save adds fields and indexes without changing existing records", 
     ]);
   await query(`INSERT INTO notes (id, created_at, updated_at, title) VALUES
     ('one', '2026-01-01', '2026-01-01', 'Shared'),
-    ('two', '2026-01-02', '2026-01-02', 'Shared')`);
+    ('two', '2026-01-01', '2026-01-01', 'Shared')`);
 
   const worker = await startLocalWorker(persist);
   try {
+    for (const [page, expected] of [
+      [1, ["one"]],
+      [2, ["two"]],
+      [3, []],
+    ]) {
+      const response = await worker.fetch(
+        new URL(
+          `/api/collections/notes/records?page=${page}&perPage=1`,
+          await worker.url,
+        ),
+        { headers: { Authorization: `Bearer ${token}` } },
+      );
+      assert.equal(response.status, 200);
+      const listing = await response.json();
+      assert.equal(listing.page, page);
+      assert.equal(listing.perPage, 1);
+      assert.equal(listing.totalItems, 2);
+      assert.equal(listing.totalPages, 2);
+      assert.deepEqual(
+        listing.items.map((row) => row.id),
+        expected,
+      );
+    }
     const body = { name: "body", type: "text", public: true };
     const titleIndex = { name: "idx_notes_title", fields: ["title"] };
     const update = {

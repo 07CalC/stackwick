@@ -26,6 +26,8 @@ import {
 } from "../schema/snapshot";
 import { createBaseRecord } from "./base-records";
 import { readCollectionCatalog } from "./catalog";
+import { listCollectionRecords } from "./list-records";
+import { parseRecordPage } from "./record-pagination";
 import { projectCollectionRecord } from "./record-projection";
 
 export type CollectionBindings = {
@@ -223,6 +225,31 @@ collectionRoutes.patch(
     }
   },
 );
+
+collectionRoutes.get("/:collection/records", async (context) => {
+  context.header("Cache-Control", "no-store");
+  const token = readBearerToken(context.req.header("Authorization"));
+  try {
+    if (!token || !(await resolveAdminSession(context.env.DB, token))) {
+      context.header("WWW-Authenticate", "Bearer");
+      return context.json({ error: "unauthorized" }, 401);
+    }
+    const page = parseRecordPage(
+      context.req.query("page"),
+      context.req.query("perPage"),
+    );
+    if (!page) return context.json({ error: "invalid_pagination" }, 400);
+    const records = await listCollectionRecords(
+      context.env.DB,
+      context.req.param("collection"),
+      page,
+    );
+    if (!records) return context.json({ error: "collection_not_found" }, 404);
+    return context.json(records);
+  } catch {
+    return context.json({ error: "list_unavailable" }, 503);
+  }
+});
 
 collectionRoutes.post(
   "/:collection/records",

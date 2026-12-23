@@ -22,6 +22,12 @@ A collection has a name, a kind, typed field definitions, and managed indexes. T
 - Record creation returns `201` with the projected record. For base collections, send a JSON object keyed by field name. Omitted nullable fields are stored as `null`. Missing required fields, type mismatches, unknown fields, and caller-assigned built-in columns yield `400`. Integer values must be safe JSON integers. Unique-index conflicts yield `409`.
 - Bound list sizes and default to `created_at DESC, id ASC`. The `id` tie-breaker gives a deterministic order when records share a timestamp.
 
+### List records
+
+`GET /api/collections/:collection/records` requires a live admin session and currently supports base collections and `__admins`. It accepts positive integer `page` and `perPage` query parameters, defaulting to `1` and `25`. Page size is limited to `100`. Invalid pagination yields `400`. An unknown collection yields `404`.
+
+The response is `{ page, perPage, totalItems, totalPages, items }`. `items` holds the projected records. A page beyond the last page returns an empty `items` array and the collection's totals. An empty collection has zero total pages.
+
 ## Auth and superusers
 
 - A server-resolved session identifies an auth collection and a live account record. A session for the reserved system auth collection `__admins` grants superuser authority. Ordinary auth sessions are limited to their own account and session operations in v0.1.
