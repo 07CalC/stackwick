@@ -18,6 +18,8 @@ A create-record request reaches one route regardless of client. The HTTP boundar
 
 The shared create-record route dispatches auth account creation to the auth module, which owns password handling. For `__admins`, the write checks for a live admin session, or atomically checks that the collection is empty when the caller presents the Worker setup secret. The applied catalog supplies the same response projection for account records and application records.
 
+Record listing and lookup use one read path for all collection kinds. After authorization, the catalog supplies the table and the fields eligible for the response. The query selects those fields and the built-in record columns.
+
 Login, `me`, and logout use the same auth collection lookup for every account. The catalog identifies the auth table and its visible fields. The session stays scoped to that table and account. Operator authorization checks for a live session in the reserved system collection.
 
 ## Local and hosted boundaries

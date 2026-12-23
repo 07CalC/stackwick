@@ -1,9 +1,7 @@
 import type { CollectionSchemaDatabase } from "../schema/apply-collection";
 import {
-  type FieldDefinition,
   isCatalogTableName,
-  parseCollectionDefinition,
-  visibleAuthFields,
+  visibleRecordFields,
 } from "../schema/collection-definition";
 import { currentSchemaRevisionSql } from "../schema/revision";
 import { type CatalogCollection, readCollectionCatalog } from "./catalog";
@@ -26,20 +24,11 @@ interface RecordList {
 function recordSelection(catalog: CatalogCollection | undefined) {
   if (!catalog) return null;
 
-  const { name: table, isSystem, kind } = catalog;
-  let fields: FieldDefinition[];
-  if (kind === "auth") {
-    if (!isCatalogTableName(table, isSystem))
-      throw new Error("Invalid auth collection name");
-    fields = visibleAuthFields(catalog.fields);
-  } else {
-    if (isSystem) return null;
-    const { isSystem: _isSystem, ...definition } = catalog;
-    const collection = parseCollectionDefinition(definition);
-    if (!collection) throw new Error("Invalid applied collection");
-    fields = collection.fields.filter((field) => !field.hidden);
-  }
+  const { name: table, isSystem } = catalog;
+  if (!isCatalogTableName(table, isSystem))
+    throw new Error("Invalid applied collection name");
 
+  const fields = visibleRecordFields(catalog.fields);
   const columns = [
     "id",
     "created_at",
@@ -48,7 +37,7 @@ function recordSelection(catalog: CatalogCollection | undefined) {
   ]
     .map((column) => `"${column}"`)
     .join(", ");
-  return { table, columns, fields: catalog.fields };
+  return { table, columns, fields };
 }
 
 export async function listCollectionRecords(

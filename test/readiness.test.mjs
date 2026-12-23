@@ -517,6 +517,7 @@ test("an admin can create a base record using its applied field definitions", as
               { name: "done", type: "boolean", required: true },
               { name: "rank", type: "integer" },
               { name: "rating", type: "real" },
+              { name: "email", type: "text" },
               { name: "private_note", type: "text", hidden: true },
             ],
             indexes: [
@@ -533,6 +534,7 @@ test("an admin can create a base record using its applied field definitions", as
       title: "Today's note",
       done: false,
       rating: 2.5,
+      email: "contact@example.test",
       private_note: "Internal",
     };
     const create = (body, bearer = token) =>
@@ -551,6 +553,7 @@ test("an admin can create a base record using its applied field definitions", as
       done: false,
       rank: null,
       rating: input.rating,
+      email: input.email,
     });
     for (const invalid of [
       { ...input, title: null },

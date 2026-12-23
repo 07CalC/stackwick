@@ -103,24 +103,28 @@ function parseField(input: unknown): FieldDefinition | null {
   return { name, type: type as ScalarType, required, hidden };
 }
 
-export function visibleAuthFields(
+export function visibleRecordFields(
   fields: readonly Record<string, unknown>[],
 ): FieldDefinition[] {
   const visible: FieldDefinition[] = [];
   for (const definition of fields) {
-    if (
-      definition.hidden !== false ||
-      (typeof definition.name === "string" &&
-        reservedAuthFields.has(definition.name))
-    ) {
-      continue;
-    }
+    if (definition.hidden !== false) continue;
     const field = parseField(definition);
     if (!field || builtInFields.includes(field.name))
-      throw new Error("Invalid visible auth field");
+      throw new Error("Invalid visible record field");
     visible.push(field);
   }
   return visible;
+}
+
+export function visibleAuthFields(
+  fields: readonly Record<string, unknown>[],
+): FieldDefinition[] {
+  return visibleRecordFields(
+    fields.filter(
+      ({ name }) => typeof name !== "string" || !reservedAuthFields.has(name),
+    ),
+  );
 }
 
 function parseIndex(
