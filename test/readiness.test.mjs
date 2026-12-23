@@ -694,6 +694,53 @@ test("an admin can create a base record using its applied field definitions", as
     } = await (await list("notes")).json();
     assert.equal(Object.hasOwn(latest, "rating"), false);
     assert.equal(latest.summary, null);
+
+    await t.test("an admin can partially update a base record", async () => {
+      const update = (body, { id = record.id, bearer = token } = {}) =>
+        worker.fetch(new URL(`/api/collections/notes/records/${id}`, origin), {
+          method: "PATCH",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${bearer}`,
+          },
+          body: JSON.stringify(body),
+        });
+      const response = await update({ done: true, rating: null, rank: 7 });
+      assert.equal(response.status, 200);
+      const changedRecord = await response.json();
+      assert.ok(changedRecord.updated_at > latest.updated_at);
+      assert.deepEqual(changedRecord, {
+        ...latest,
+        done: true,
+        rank: 7,
+        updated_at: changedRecord.updated_at,
+      });
+
+      const denied = await update({ done: false }, { bearer: secret });
+      assert.equal(denied.status, 401);
+      for (const invalid of [
+        {},
+        { done: 0 },
+        { title: null },
+        { id: "custom" },
+      ]) {
+        assert.equal((await update(invalid)).status, 400);
+      }
+      const missing = await update({ done: false }, { id: "missing" });
+      assert.equal(missing.status, 404);
+      assert.deepEqual(await missing.json(), { error: "record_not_found" });
+
+      assert.equal(
+        (await create({ title: "Other note", done: false })).status,
+        201,
+      );
+      assert.equal(
+        (await update({ title: "Other note", done: false })).status,
+        409,
+      );
+      const current = await list("notes", token, `/${record.id}`);
+      assert.deepEqual(await current.json(), changedRecord);
+    });
   } finally {
     await worker.dispose();
   }
@@ -707,14 +754,21 @@ test("an admin can create a base record using its applied field definitions", as
     persist,
     "--json",
     "--command",
-    "SELECT title, done, rank, rating, private_note FROM notes",
+    "SELECT title, done, rank, rating, private_note FROM notes ORDER BY title",
   ]);
   assert.deepEqual(JSON.parse(stdout)[0].results, [
     {
-      title: "Today's note",
+      title: "Other note",
       done: 0,
       rank: null,
-      rating: 2.5,
+      rating: null,
+      private_note: null,
+    },
+    {
+      title: "Today's note",
+      done: 1,
+      rank: 7,
+      rating: null,
       private_note: "Internal",
     },
   ]);

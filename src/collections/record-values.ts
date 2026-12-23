@@ -1,6 +1,7 @@
 import type { FieldDefinition } from "../schema/base-collection";
 
 type StoredRecordValue = string | number | null;
+type RecordFieldValue = [name: string, value: StoredRecordValue];
 
 function isRecordValue(
   type: FieldDefinition["type"],
@@ -18,25 +19,44 @@ function isRecordValue(
   }
 }
 
-export function parseNewRecordValues(
+function parseRecordFields(
   fields: readonly FieldDefinition[],
   input: unknown,
-): StoredRecordValue[] | null {
+  partial: boolean,
+): RecordFieldValue[] | null {
   if (typeof input !== "object" || input === null || Array.isArray(input)) {
     return null;
   }
   const values = new Map<string, unknown>(Object.entries(input));
-  const stored: StoredRecordValue[] = [];
+  const stored: RecordFieldValue[] = [];
   for (const { name, type, required } of fields) {
+    if (partial && !values.has(name)) continue;
     const value = values.get(name);
     values.delete(name);
     if (value === undefined || value === null) {
       if (required) return null;
-      stored.push(null);
+      stored.push([name, null]);
       continue;
     }
     if (!isRecordValue(type, value)) return null;
-    stored.push(typeof value === "boolean" ? Number(value) : value);
+    stored.push([name, typeof value === "boolean" ? Number(value) : value]);
   }
   return values.size === 0 ? stored : null;
+}
+
+export function parseNewRecordValues(
+  fields: readonly FieldDefinition[],
+  input: unknown,
+): StoredRecordValue[] | null {
+  return (
+    parseRecordFields(fields, input, false)?.map(([, value]) => value) ?? null
+  );
+}
+
+export function parseRecordUpdate(
+  fields: readonly FieldDefinition[],
+  input: unknown,
+): RecordFieldValue[] | null {
+  const changes = parseRecordFields(fields, input, true);
+  return changes?.length ? changes : null;
 }

@@ -1,17 +1,58 @@
 import { liveAdminSessions } from "../auth/admins";
 import type { CollectionSchemaDatabase } from "../schema/apply-base-collection";
-import { parseBaseCollectionDefinition } from "../schema/base-collection";
+import {
+  type FieldDefinition,
+  parseBaseCollectionDefinition,
+} from "../schema/base-collection";
 import { currentSchemaRevisionSql } from "../schema/revision";
 import { readCollectionCatalog } from "./catalog";
 import {
   projectCollectionRecord,
   type RecordColumns,
 } from "./record-projection";
-import { parseNewRecordValues } from "./record-values";
+import { parseNewRecordValues, parseRecordUpdate } from "./record-values";
 
+type BaseRecord = RecordColumns & Record<string, unknown>;
+type RecordWriteFailure = "missing" | "invalid" | "unauthorized" | "conflict";
 type CreateRecordResult =
-  | { status: "created"; record: RecordColumns & Record<string, unknown> }
-  | { status: "missing" | "invalid" | "unauthorized" | "conflict" };
+  { status: "created"; record: BaseRecord } | { status: RecordWriteFailure };
+type UpdateRecordResult =
+  | { status: "updated"; record: BaseRecord }
+  | { status: RecordWriteFailure | "record_missing" };
+
+const builtIns = ["id", "created_at", "updated_at"];
+
+function returningColumns(fields: readonly FieldDefinition[]): string {
+  return [
+    ...builtIns,
+    ...fields.filter((field) => !field.hidden).map(({ name }) => name),
+  ]
+    .map((name) => `"${name}"`)
+    .join(", ");
+}
+
+function isUniqueConflict(error: unknown): boolean {
+  return (
+    error instanceof Error &&
+    error.message.includes("UNIQUE constraint failed:")
+  );
+}
+
+async function readBaseRecordCollection(
+  db: CollectionSchemaDatabase,
+  collectionName: string,
+) {
+  const {
+    revision,
+    collections: [catalog],
+  } = await readCollectionCatalog(db, collectionName);
+  if (!catalog || catalog.isSystem || catalog.kind !== "base") return null;
+
+  const { isSystem: _isSystem, ...definition } = catalog;
+  const collection = parseBaseCollectionDefinition(definition);
+  if (!collection) throw new Error("Invalid applied collection");
+  return { collection, revision };
+}
 
 export async function createBaseRecord(
   db: CollectionSchemaDatabase,
@@ -19,27 +60,14 @@ export async function createBaseRecord(
   input: unknown,
   sessionId: string,
 ): Promise<CreateRecordResult> {
-  const {
-    revision,
-    collections: [catalog],
-  } = await readCollectionCatalog(db, collectionName);
-  if (!catalog || catalog.isSystem || catalog.kind !== "base")
-    return { status: "missing" };
+  const applied = await readBaseRecordCollection(db, collectionName);
+  if (!applied) return { status: "missing" };
 
-  const { isSystem: _isSystem, ...definition } = catalog;
-  const collection = parseBaseCollectionDefinition(definition);
-  if (!collection) throw new Error("Invalid applied collection");
+  const { collection, revision } = applied;
   const values = parseNewRecordValues(collection.fields, input);
   if (!values) return { status: "invalid" };
 
-  const builtIns = ["id", "created_at", "updated_at"];
   const columns = [...builtIns, ...collection.fields.map(({ name }) => name)];
-  const publicColumns = [
-    ...builtIns,
-    ...collection.fields
-      .filter((field) => !field.hidden)
-      .map(({ name }) => name),
-  ];
   const now = new Date().toISOString();
   const stored = [crypto.randomUUID(), now, now, ...values];
   // One JSON binding leaves room for the session and revision checks on wide tables.
@@ -47,7 +75,7 @@ export async function createBaseRecord(
     (_, index) => `json_extract(input_json, '$[${index}]')`,
   );
 
-  let row: (RecordColumns & Record<string, unknown>) | null;
+  let row: BaseRecord | null;
   try {
     row = await db
       .prepare(`
@@ -56,17 +84,12 @@ export async function createBaseRecord(
       FROM (SELECT ? AS input_json)
       WHERE ${currentSchemaRevisionSql} = ?
         AND EXISTS (${liveAdminSessions} AND sessions.id = ?)
-      RETURNING ${publicColumns.map((name) => `"${name}"`).join(", ")}
+      RETURNING ${returningColumns(collection.fields)}
     `)
       .bind(JSON.stringify(stored), revision, sessionId)
-      .first<RecordColumns & Record<string, unknown>>();
+      .first<BaseRecord>();
   } catch (error) {
-    if (
-      error instanceof Error &&
-      error.message.includes("UNIQUE constraint failed:")
-    ) {
-      return { status: "conflict" };
-    }
+    if (isUniqueConflict(error)) return { status: "conflict" };
     throw error;
   }
   if (row)
@@ -80,4 +103,73 @@ export async function createBaseRecord(
     .bind(sessionId)
     .first<{ id: string }>();
   return { status: session ? "conflict" : "unauthorized" };
+}
+
+export async function updateBaseRecord(
+  db: CollectionSchemaDatabase,
+  collectionName: string,
+  id: string,
+  input: unknown,
+  sessionId: string,
+): Promise<UpdateRecordResult> {
+  const applied = await readBaseRecordCollection(db, collectionName);
+  if (!applied) return { status: "missing" };
+
+  const { collection, revision } = applied;
+  const changes = parseRecordUpdate(collection.fields, input);
+  if (!changes) return { status: "invalid" };
+
+  const columns = changes.map(([name]) => `"${name}"`).join(", ");
+  const values = changes.map(([, value]) => value);
+  // Use one JSON binding even when the patch updates a wide table.
+  const projectedValues = changes.map(
+    (_, index) => `json_extract(input_json, '$[${index}]')`,
+  );
+  const liveSession = `EXISTS (${liveAdminSessions} AND sessions.id = ?)`;
+
+  try {
+    const [write, state] = await db.batch([
+      db
+        .prepare(`
+          UPDATE "${collection.name}"
+          SET updated_at = ?, (${columns}) = (
+            SELECT ${projectedValues.join(", ")} FROM (SELECT ? AS input_json)
+          )
+          WHERE id = ? AND ${currentSchemaRevisionSql} = ? AND ${liveSession}
+          RETURNING ${returningColumns(collection.fields)}
+        `)
+        .bind(
+          new Date().toISOString(),
+          JSON.stringify(values),
+          id,
+          revision,
+          sessionId,
+        ),
+      db
+        .prepare(
+          `SELECT ${currentSchemaRevisionSql} AS revision, ${liveSession} AS authorized`,
+        )
+        .bind(sessionId),
+    ]);
+    const [row] = write.results as BaseRecord[];
+    if (row)
+      return {
+        status: "updated",
+        record: projectCollectionRecord(collection.fields, row),
+      };
+
+    // Check the same database state to distinguish a missing row from a rejected write.
+    const [current] = state.results as {
+      revision: string;
+      authorized: number;
+    }[];
+    if (!current) throw new Error("Record write state is unavailable");
+    if (!current.authorized) return { status: "unauthorized" };
+    return {
+      status: current.revision === revision ? "record_missing" : "conflict",
+    };
+  } catch (error) {
+    if (isUniqueConflict(error)) return { status: "conflict" };
+    throw error;
+  }
 }

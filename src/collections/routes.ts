@@ -24,7 +24,7 @@ import {
   createSchemaSnapshot,
   parseBaseCollectionSnapshotImport,
 } from "../schema/snapshot";
-import { createBaseRecord } from "./base-records";
+import { createBaseRecord, updateBaseRecord } from "./base-records";
 import { readCollectionCatalog } from "./catalog";
 import { listCollectionRecords, viewCollectionRecord } from "./read-records";
 import { parseRecordPage } from "./record-pagination";
@@ -276,6 +276,48 @@ collectionRoutes.get("/:collection/records/:id", async (context) => {
     return context.json({ error: "view_unavailable" }, 503);
   }
 });
+
+collectionRoutes.patch(
+  "/:collection/records/:id",
+  bodyLimit({ maxSize: 8192 }),
+  async (context) => {
+    context.header("Cache-Control", "no-store");
+    const { DB: db } = context.env;
+    const token = readBearerToken(context.req.header("Authorization"));
+    try {
+      const session = token ? await resolveAdminSession(db, token) : null;
+      if (!session) {
+        context.header("WWW-Authenticate", "Bearer");
+        return context.json({ error: "unauthorized" }, 401);
+      }
+
+      const result = await updateBaseRecord(
+        db,
+        context.req.param("collection"),
+        context.req.param("id"),
+        await context.req.json().catch(() => null),
+        session.id,
+      );
+      switch (result.status) {
+        case "updated":
+          return context.json(result.record);
+        case "missing":
+          return context.json({ error: "collection_not_found" }, 404);
+        case "record_missing":
+          return context.json({ error: "record_not_found" }, 404);
+        case "invalid":
+          return context.json({ error: "invalid_record" }, 400);
+        case "conflict":
+          return context.json({ error: "update_conflict" }, 409);
+        case "unauthorized":
+          context.header("WWW-Authenticate", "Bearer");
+          return context.json({ error: "unauthorized" }, 401);
+      }
+    } catch {
+      return context.json({ error: "update_unavailable" }, 503);
+    }
+  },
+);
 
 collectionRoutes.post(
   "/:collection/records",

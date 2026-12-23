@@ -32,6 +32,12 @@ The response is `{ page, perPage, totalItems, totalPages, items }`. `items` hold
 
 `GET /api/collections/:collection/records/:id` requires a live admin session and currently supports base collections and `__admins`. It returns `200` with the projected record. An unknown collection or record yields `404` with `collection_not_found` or `record_not_found`, respectively. A schema save that overlaps the lookup can yield `409`. Retry the lookup against the updated schema.
 
+### Update a base record
+
+`PATCH /api/collections/:collection/records/:id` requires a live admin session and currently supports base collections. Send a JSON object with at least one field and at most 8 KiB. An explicit `null` clears a nullable field. Omitted fields retain their values. A successful update sets `updated_at` and returns `200` with the projected record.
+
+Invalid bodies yield `400`. An unknown or unsupported collection yields `404` with `collection_not_found`, and an unknown record yields `404` with `record_not_found`. A unique-index conflict or overlapping schema save can yield `409` with `update_conflict`. The record is unchanged after a rejected update.
+
 ## Auth and superusers
 
 - A server-resolved session identifies an auth collection and a live account record. A session for the reserved system auth collection `__admins` grants superuser authority. Ordinary auth sessions are limited to their own account and session operations in v0.1.
