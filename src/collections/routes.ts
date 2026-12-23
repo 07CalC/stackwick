@@ -11,18 +11,18 @@ import {
   resolveAdminSession,
 } from "../auth/admins";
 import {
-  applyBaseCollection,
+  applyCollection,
   type CollectionSchemaDatabase,
-  importBaseCollectionSnapshot,
+  importCollectionSnapshot,
   updateBaseCollection,
-} from "../schema/apply-base-collection";
+} from "../schema/apply-collection";
 import {
-  parseBaseCollectionCreate,
   parseBaseCollectionUpdate,
-} from "../schema/base-collection";
+  parseCollectionCreate,
+} from "../schema/collection-definition";
 import {
   createSchemaSnapshot,
-  parseBaseCollectionSnapshotImport,
+  parseCollectionSnapshotImport,
 } from "../schema/snapshot";
 import {
   createBaseRecord,
@@ -136,9 +136,9 @@ collectionRoutes.post(
 
       const body: unknown = await context.req.json().catch(() => null);
       if (context.req.query("format") === "snapshot") {
-        const snapshot = parseBaseCollectionSnapshotImport(body);
+        const snapshot = parseCollectionSnapshotImport(body);
         if (!snapshot) return context.json({ error: "invalid_snapshot" }, 400);
-        const result = await importBaseCollectionSnapshot(
+        const result = await importCollectionSnapshot(
           context.env.DB,
           snapshot,
           session.id,
@@ -156,11 +156,11 @@ collectionRoutes.post(
         return context.json({ error: "schema_conflict" }, 409);
       }
 
-      const collection = parseBaseCollectionCreate(body);
+      const collection = parseCollectionCreate(body);
       if (!collection)
         return context.json({ error: "invalid_collection" }, 400);
 
-      const result = await applyBaseCollection(
+      const result = await applyCollection(
         context.env.DB,
         collection,
         session.id,

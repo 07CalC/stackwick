@@ -1065,14 +1065,30 @@ test("a portable schema imports atomically and preserves destination-only defini
       );
       assert.equal(login.status, 200);
       const { token } = await login.json();
-      return await check((method, pathname, body, bearer = token) =>
-        send(method, pathname, body, bearer),
+      return await check(
+        (method, pathname, body, bearer = token) =>
+          send(method, pathname, body, bearer),
+        persist,
       );
     } finally {
       await worker.dispose();
     }
   }
 
+  const members = {
+    name: "members",
+    kind: "auth",
+    fields: [
+      { name: "display_name", type: "text", required: false, hidden: false },
+    ],
+    indexes: [
+      {
+        name: "idx_members_display_name",
+        fields: ["display_name"],
+        unique: false,
+      },
+    ],
+  };
   const snapshot = await withAdmin(async (send) => {
     assert.equal(
       (
@@ -1086,12 +1102,43 @@ test("a portable schema imports atomically and preserves destination-only defini
       ).status,
       201,
     );
+    const authCreate = {
+      id: "members-source",
+      parentRevision: "notes-source",
+      ...members,
+    };
+    assert.equal((await send("POST", path, authCreate, secret)).status, 401);
+    for (const name of ["email", "password", "password_verifier"]) {
+      assert.equal(
+        (
+          await send("POST", path, {
+            ...authCreate,
+            fields: [...members.fields, { name, type: "text" }],
+          })
+        ).status,
+        400,
+      );
+    }
+    const accountCollection = await send("POST", path, authCreate);
+    assert.equal(accountCollection.status, 201);
+    assert.deepEqual(await accountCollection.json(), {
+      revision: authCreate.id,
+      collection: members,
+    });
+    assert.deepEqual(await (await send("GET", `${path}/members`)).json(), {
+      revision: authCreate.id,
+      collection: { ...members, isSystem: false },
+    });
     const response = await send("GET", snapshotPath);
     assert.equal(response.status, 200);
     return response.json();
   });
+  assert.deepEqual(
+    snapshot.collections.find(({ name }) => name === "members"),
+    members,
+  );
 
-  await withAdmin(async (send) => {
+  const destination = await withAdmin(async (send, persist) => {
     const initial = { id: "import-notes", parentRevision: "root", snapshot };
     assert.equal(
       (await send("POST", snapshotPath, initial, secret)).status,
@@ -1127,7 +1174,7 @@ test("a portable schema imports atomically and preserves destination-only defini
     assert.deepEqual(await (await send("GET", snapshotPath)).json(), snapshot);
     assert.equal((await send("POST", snapshotPath, initial)).status, 409);
 
-    const notes = snapshot.collections[0];
+    const notes = snapshot.collections.find(({ name }) => name === "notes");
     const localField = {
       name: "local_note",
       type: "text",
@@ -1159,10 +1206,20 @@ test("a portable schema imports atomically and preserves destination-only defini
       ],
     };
     const tags = { name: "tags", kind: "base", fields: [], indexes: [] };
+    const extendedMembers = {
+      ...members,
+      fields: [
+        ...members.fields,
+        { name: "bio", type: "text", required: false, hidden: true },
+      ],
+    };
     const update = {
       id: "import-more",
       parentRevision: "add-local",
-      snapshot: { version: 2, collections: [extendedNotes, tags] },
+      snapshot: {
+        version: 2,
+        collections: [extendedMembers, extendedNotes, tags],
+      },
     };
     const before = await (await send("GET", snapshotPath)).json();
     assert.equal(
@@ -1181,6 +1238,7 @@ test("a portable schema imports atomically and preserves destination-only defini
           snapshot: {
             version: 2,
             collections: [
+              extendedMembers,
               extendedNotes,
               {
                 ...tags,
@@ -1204,6 +1262,7 @@ test("a portable schema imports atomically and preserves destination-only defini
     assert.deepEqual(await (await send("GET", snapshotPath)).json(), {
       version: 2,
       collections: [
+        extendedMembers,
         {
           ...extendedNotes,
           fields: [...notes.fields, localField, extendedNotes.fields[1]],
@@ -1222,7 +1281,36 @@ test("a portable schema imports atomically and preserves destination-only defini
       revision: update.id,
       applied: false,
     });
+    return persist;
   });
+
+  const { stdout } = await run("wrangler", [
+    "d1",
+    "execute",
+    "DB",
+    "--local",
+    "--persist-to",
+    destination,
+    "--json",
+    "--command",
+    `SELECT
+      (SELECT "notnull" FROM pragma_table_info('members') WHERE name = 'email') AS email_required,
+      (SELECT "notnull" FROM pragma_table_info('members') WHERE name = 'password_verifier') AS verifier_required,
+      (SELECT count(*) FROM pragma_index_list('members') AS indexes
+        WHERE indexes."unique" = 1 AND indexes.origin = 'u'
+          AND (SELECT group_concat(name) FROM pragma_index_info(indexes.name)) = 'email') AS email_unique,
+      (SELECT name FROM pragma_index_info('idx_members_display_name')) AS indexed_field,
+      (SELECT count(*) FROM members) AS accounts`,
+  ]);
+  assert.deepEqual(JSON.parse(stdout)[0].results, [
+    {
+      email_required: 1,
+      verifier_required: 1,
+      email_unique: 1,
+      indexed_field: "display_name",
+      accounts: 0,
+    },
+  ]);
 });
 
 test("readiness requires an explicitly bootstrapped D1 database", async (t) => {

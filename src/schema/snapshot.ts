@@ -1,11 +1,11 @@
 import type { CatalogCollection } from "../collections/catalog";
 import {
-  type BaseCollectionSchema,
+  type CollectionSchema,
   hasOnlyKeys,
-  parseBaseCollectionCreate,
+  parseCollectionCreate,
   parseSchemaApplyIdentity,
   type SchemaApplyIdentity,
-} from "./base-collection";
+} from "./collection-definition";
 
 const snapshotVersion = 2;
 
@@ -14,8 +14,8 @@ interface SchemaSnapshot {
   collections: Omit<CatalogCollection, "isSystem">[];
 }
 
-export interface BaseCollectionSnapshotImport extends SchemaApplyIdentity {
-  collections: BaseCollectionSchema[];
+export interface CollectionSnapshotImport extends SchemaApplyIdentity {
+  collections: CollectionSchema[];
 }
 
 export function createSchemaSnapshot(
@@ -34,9 +34,9 @@ export function createSchemaSnapshot(
   };
 }
 
-export function parseBaseCollectionSnapshotImport(
+export function parseCollectionSnapshotImport(
   input: unknown,
-): BaseCollectionSnapshotImport | null {
+): CollectionSnapshotImport | null {
   if (
     !hasOnlyKeys(input, ["id", "parentRevision", "snapshot"]) ||
     !hasOnlyKeys(input.snapshot, ["version", "collections"]) ||
@@ -48,7 +48,7 @@ export function parseBaseCollectionSnapshotImport(
   const identity = parseSchemaApplyIdentity(input);
   if (!identity) return null;
 
-  const collections: BaseCollectionSchema[] = [];
+  const collections: CollectionSchema[] = [];
   const objectNames = new Set<string>();
   for (const definition of input.snapshot.collections) {
     if (
@@ -65,7 +65,7 @@ export function parseBaseCollectionSnapshotImport(
     ) {
       return null;
     }
-    const collection = parseBaseCollectionCreate({
+    const collection = parseCollectionCreate({
       ...identity,
       ...definition,
     });

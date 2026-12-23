@@ -76,11 +76,11 @@ Each definition includes `name`, `kind`, `fields`, `indexes`, and the boolean `i
 
 ### Import a schema snapshot
 
-`POST /api/collections?format=snapshot` requires a live admin session. Send an apply `id`, the destination `parentRevision`, and the exported JSON object as `snapshot`. The request body limit is 1 MiB. The current implementation supports base collection definitions in version 2 with a boolean `hidden` on every field. Earlier snapshot versions yield `400`.
+`POST /api/collections?format=snapshot` requires a live admin session. Send an apply `id`, the destination `parentRevision`, and the exported JSON object as `snapshot`. The request body limit is 1 MiB. Version 2 supports base and auth collection definitions with a boolean `hidden` on every field. Earlier snapshot versions yield `400`.
 
 The Worker creates missing collections and adds compatible nullable fields and indexes to existing ones in one atomic save. Existing records and destination-only definitions are preserved. The response is `200` with `{ revision, applied: true }` after a write, or `{ revision, applied: false }` if the snapshot requires no changes. An unchanged import leaves the revision intact and uses no ledger entry. Invalid snapshots yield `400`. Conflicting definitions, stale revisions, and reused apply IDs yield `409`.
 
-### Create a base collection
+### Create a collection
 
 `POST /api/collections` requires an admin session and takes:
 
@@ -98,6 +98,8 @@ The Worker creates missing collections and adds compatible nullable fields and i
 Use `root` before the first runtime schema apply. A successful create returns `201` with the applied `collection` and its `revision`, which is the apply ID. Invalid definitions yield `400`. Names of collections, fields, and indexes use lowercase letters, digits, and underscores, starting with a letter. Reserved database and record names are rejected. Index names are unique within the database, and indexes can reference built-in or declared fields.
 
 Fields support `text`, `integer`, `real`, and `boolean`. Omitted `fields` or `indexes` are empty. Field flags `required` and `hidden` and index flag `unique` default to `false` on new definitions. The catalog includes the resolved flags. A legacy `public` flag yields `400`.
+
+Use `kind: "auth"` to create an account collection. The Worker adds private `email` and `password_verifier` columns and enforces email uniqueness within the collection. Auth collections reserve the field names `email`, `password`, and `password_verifier` for account operations. Catalog and snapshot definitions contain the application fields and explicitly managed indexes.
 
 ### Update a base collection
 

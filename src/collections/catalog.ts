@@ -1,4 +1,4 @@
-import type { CollectionSchemaDatabase } from "../schema/apply-base-collection";
+import type { CollectionSchemaDatabase } from "../schema/apply-collection";
 import { currentSchemaRevisionSql } from "../schema/revision";
 
 export interface CatalogCollection {

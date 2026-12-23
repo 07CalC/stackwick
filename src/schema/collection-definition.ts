@@ -20,23 +20,24 @@ interface IndexDefinition {
   unique: boolean;
 }
 
-export interface BaseCollectionDefinition {
+export interface CollectionDefinition {
   name: string;
-  kind: "base";
+  kind: "base" | "auth";
   fields: FieldDefinition[];
   indexes: IndexDefinition[];
 }
 
-export interface BaseCollectionSchema
+export interface CollectionSchema
   extends SchemaApplyIdentity,
-    BaseCollectionDefinition {}
+    CollectionDefinition {}
 
 export interface BaseCollectionUpdate {
-  schema: BaseCollectionSchema;
+  schema: CollectionSchema;
   explicitVisibility: ReadonlySet<string>;
 }
 
 const builtInFields = ["id", "created_at", "updated_at"];
+const reservedAuthFields = new Set(["email", "password", "password_verifier"]);
 
 export function hasOnlyKeys(
   input: unknown,
@@ -119,9 +120,7 @@ function parseIndex(
   return { name, fields, unique };
 }
 
-export function parseBaseCollectionCreate(
-  input: unknown,
-): BaseCollectionSchema | null {
+export function parseCollectionCreate(input: unknown): CollectionSchema | null {
   if (
     !hasOnlyKeys(input, [
       "id",
@@ -136,18 +135,18 @@ export function parseBaseCollectionCreate(
   }
   const identity = parseSchemaApplyIdentity(input);
   const { id: _id, parentRevision: _parent, ...definition } = input;
-  const collection = parseBaseCollectionDefinition(definition);
+  const collection = parseCollectionDefinition(definition);
   return identity && collection ? { ...identity, ...collection } : null;
 }
 
-export function parseBaseCollectionDefinition(
+export function parseCollectionDefinition(
   input: unknown,
-): BaseCollectionDefinition | null {
+): CollectionDefinition | null {
   if (!hasOnlyKeys(input, ["name", "kind", "fields", "indexes"])) return null;
   const { name, kind, fields = [], indexes = [] } = input;
   if (
     !isSchemaName(name) ||
-    kind !== "base" ||
+    (kind !== "base" && kind !== "auth") ||
     !Array.isArray(fields) ||
     !Array.isArray(indexes)
   ) {
@@ -158,7 +157,13 @@ export function parseBaseCollectionDefinition(
   const parsedFields: FieldDefinition[] = [];
   for (const definition of fields) {
     const field = parseField(definition);
-    if (!field || fieldNames.has(field.name)) return null;
+    if (
+      !field ||
+      fieldNames.has(field.name) ||
+      (kind === "auth" && reservedAuthFields.has(field.name))
+    ) {
+      return null;
+    }
     fieldNames.add(field.name);
     parsedFields.push(field);
   }
@@ -190,7 +195,7 @@ export function parseBaseCollectionUpdate(
   ) {
     return null;
   }
-  const schema = parseBaseCollectionCreate({ ...input, name, kind: "base" });
+  const schema = parseCollectionCreate({ ...input, name, kind: "base" });
   if (!schema) return null;
   const explicitVisibility = new Set<string>();
   for (const [index, field] of schema.fields.entries()) {
@@ -212,13 +217,17 @@ function compileIndex(collection: string, index: IndexDefinition): string {
   return `CREATE ${index.unique ? "UNIQUE " : ""}INDEX "${index.name}" ON "${collection}" (${fields})`;
 }
 
-export function compileBaseCollection(
-  collection: BaseCollectionSchema,
-): string[] {
+export function compileCollection(collection: CollectionSchema): string[] {
+  // Auth owns these columns and the per-table email uniqueness constraint.
+  const authColumns =
+    collection.kind === "auth"
+      ? ['"email" TEXT NOT NULL UNIQUE', '"password_verifier" TEXT NOT NULL']
+      : [];
   const columns = [
     '"id" TEXT PRIMARY KEY NOT NULL',
     '"created_at" TEXT NOT NULL',
     '"updated_at" TEXT NOT NULL',
+    ...authColumns,
     ...collection.fields.map(compileColumn),
   ];
   return [
@@ -246,12 +255,12 @@ function findAdditions<T extends { name: string }>(
   return preserveUnmentioned || existing.size === 0 ? additions : null;
 }
 
-export function compileBaseCollectionUpdate(
-  current: BaseCollectionSchema,
-  desired: BaseCollectionSchema,
+export function compileCollectionUpdate(
+  current: CollectionSchema,
+  desired: CollectionSchema,
   mode: "edit" | "snapshot" = "edit",
 ): {
-  collection: BaseCollectionSchema;
+  collection: CollectionSchema;
   statements: string[];
   indexNames: string[];
 } | null {

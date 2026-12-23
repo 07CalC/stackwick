@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
-  compileBaseCollection,
-  compileBaseCollectionUpdate,
-  parseBaseCollectionCreate,
+  compileCollection,
+  compileCollectionUpdate,
   parseBaseCollectionUpdate,
-} from "../src/schema/base-collection.ts";
+  parseCollectionCreate,
+} from "../src/schema/collection-definition.ts";
 
 const request = {
   id: "create-tasks",
@@ -22,9 +22,9 @@ const request = {
 };
 
 test("base collection definitions compile deterministically to typed DDL", () => {
-  const collection = parseBaseCollectionCreate(request);
+  const collection = parseCollectionCreate(request);
   assert.ok(collection);
-  assert.deepEqual(compileBaseCollection(collection), [
+  assert.deepEqual(compileCollection(collection), [
     'CREATE TABLE "tasks" ("id" TEXT PRIMARY KEY NOT NULL, "created_at" TEXT NOT NULL, "updated_at" TEXT NOT NULL, "title" TEXT NOT NULL, "done" INTEGER CHECK ("done" IN (0, 1)), "priority" INTEGER, "weight" REAL) STRICT',
     'CREATE UNIQUE INDEX "idx_tasks_title" ON "tasks" ("title")',
   ]);
@@ -51,12 +51,12 @@ test("collection definitions reject reserved names, invalid fields, and invalid 
       indexes: [{ name: "idx_tasks_extra", fields: ["title", "title"] }],
     },
   ]) {
-    assert.equal(parseBaseCollectionCreate(input), null);
+    assert.equal(parseCollectionCreate(input), null);
   }
 });
 
 test("editing field visibility changes only the catalog definition", () => {
-  const current = parseBaseCollectionCreate(request);
+  const current = parseCollectionCreate(request);
   assert.ok(current);
   const desired = {
     ...current,
@@ -64,14 +64,14 @@ test("editing field visibility changes only the catalog definition", () => {
       field.name === "title" ? { ...field, hidden: true } : field,
     ),
   };
-  const update = compileBaseCollectionUpdate(current, desired);
+  const update = compileCollectionUpdate(current, desired);
   assert.deepEqual(update?.statements, []);
   assert.deepEqual(update?.collection.fields, desired.fields);
-  assert.equal(compileBaseCollectionUpdate(current, desired, "snapshot"), null);
+  assert.equal(compileCollectionUpdate(current, desired, "snapshot"), null);
 });
 
 test("schema updates derive only compatible additions from the full definition", () => {
-  const current = parseBaseCollectionCreate(request);
+  const current = parseCollectionCreate(request);
   const details = { name: "details", type: "text", hidden: false };
   const detailsIndex = { name: "idx_tasks_details", fields: ["details"] };
   const update = {
@@ -83,7 +83,7 @@ test("schema updates derive only compatible additions from the full definition",
   const desired = parseBaseCollectionUpdate("tasks", update);
   assert.ok(current);
   assert.ok(desired);
-  const delta = compileBaseCollectionUpdate(current, desired.schema);
+  const delta = compileCollectionUpdate(current, desired.schema);
   assert.deepEqual(delta?.statements, [
     'ALTER TABLE "tasks" ADD COLUMN "details" TEXT',
     'CREATE INDEX "idx_tasks_details" ON "tasks" ("details")',
@@ -113,23 +113,20 @@ test("schema updates derive only compatible additions from the full definition",
   ]) {
     const incompatible = parseBaseCollectionUpdate("tasks", definition);
     assert.ok(incompatible);
-    assert.equal(
-      compileBaseCollectionUpdate(current, incompatible.schema),
-      null,
-    );
+    assert.equal(compileCollectionUpdate(current, incompatible.schema), null);
   }
 });
 
 test("snapshot changes preserve unmentioned fields and indexes", () => {
-  const current = parseBaseCollectionCreate(request);
-  const desired = parseBaseCollectionCreate({
+  const current = parseCollectionCreate(request);
+  const desired = parseCollectionCreate({
     ...request,
     fields: [{ name: "details", type: "text" }],
     indexes: [],
   });
   assert.ok(current);
   assert.ok(desired);
-  const update = compileBaseCollectionUpdate(current, desired, "snapshot");
+  const update = compileCollectionUpdate(current, desired, "snapshot");
   assert.deepEqual(update?.statements, [
     'ALTER TABLE "tasks" ADD COLUMN "details" TEXT',
   ]);
@@ -138,14 +135,11 @@ test("snapshot changes preserve unmentioned fields and indexes", () => {
     ...desired.fields,
   ]);
   assert.deepEqual(update?.collection.indexes, current.indexes);
-  const conflicting = parseBaseCollectionCreate({
+  const conflicting = parseCollectionCreate({
     ...request,
     fields: [{ name: "title", type: "integer" }],
     indexes: [],
   });
   assert.ok(conflicting);
-  assert.equal(
-    compileBaseCollectionUpdate(current, conflicting, "snapshot"),
-    null,
-  );
+  assert.equal(compileCollectionUpdate(current, conflicting, "snapshot"), null);
 });

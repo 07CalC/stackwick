@@ -1,4 +1,4 @@
-import type { FieldDefinition } from "../schema/base-collection";
+import type { FieldDefinition } from "../schema/collection-definition";
 
 type StoredRecordValue = string | number | null;
 type RecordFieldValue = [name: string, value: StoredRecordValue];

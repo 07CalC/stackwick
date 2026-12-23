@@ -1,15 +1,15 @@
 import { type AdminDatabase, liveAdminSessions } from "../auth/admins";
 import { readCollectionCatalog } from "../collections/catalog";
 import {
-  type BaseCollectionSchema,
   type BaseCollectionUpdate,
-  compileBaseCollection,
-  compileBaseCollectionUpdate,
-  parseBaseCollectionCreate,
+  type CollectionSchema,
+  compileCollection,
+  compileCollectionUpdate,
+  parseCollectionCreate,
   type SchemaApplyIdentity,
-} from "./base-collection";
+} from "./collection-definition";
 import { currentSchemaRevisionSql } from "./revision";
-import type { BaseCollectionSnapshotImport } from "./snapshot";
+import type { CollectionSnapshotImport } from "./snapshot";
 
 interface SchemaStatement {
   first<T>(): Promise<T | null>;
@@ -32,12 +32,12 @@ interface SchemaWrites {
 
 function createCollectionWrites(
   db: CollectionSchemaDatabase,
-  collection: BaseCollectionSchema,
+  collection: CollectionSchema,
 ): SchemaWrites {
   const { name, kind, fields, indexes } = collection;
   return {
     statements: [
-      ...compileBaseCollection(collection).map((sql) => db.prepare(sql)),
+      ...compileCollection(collection).map((sql) => db.prepare(sql)),
       db
         .prepare(`
         INSERT INTO __collections (name, kind, fields, indexes)
@@ -52,27 +52,27 @@ function createCollectionWrites(
 
 function updateCollectionWrites(
   db: CollectionSchemaDatabase,
-  update: NonNullable<ReturnType<typeof compileBaseCollectionUpdate>>,
+  update: NonNullable<ReturnType<typeof compileCollectionUpdate>>,
 ): SchemaWrites {
-  const { name, fields, indexes } = update.collection;
+  const { name, kind, fields, indexes } = update.collection;
   return {
     statements: [
       ...update.statements.map((sql) => db.prepare(sql)),
       db
         .prepare(`
         UPDATE __collections SET fields = ?, indexes = ?
-        WHERE name = ? AND kind = 'base' AND is_system = 0
+        WHERE name = ? AND kind = ? AND is_system = 0
       `)
-        .bind(JSON.stringify(fields), JSON.stringify(indexes), name),
+        .bind(JSON.stringify(fields), JSON.stringify(indexes), name, kind),
     ],
     newObjects: update.indexNames,
     newCollections: [],
   };
 }
 
-export async function applyBaseCollection(
+export async function applyCollection(
   db: CollectionSchemaDatabase,
-  collection: BaseCollectionSchema,
+  collection: CollectionSchema,
   sessionId: string,
 ): Promise<"created" | SchemaConflict> {
   const result = await applySchemaWrites(
@@ -85,7 +85,7 @@ export async function applyBaseCollection(
 }
 
 type UpdateResult =
-  | { status: "updated"; collection: BaseCollectionSchema }
+  | { status: "updated"; collection: CollectionSchema }
   | { status: "missing" | "invalid" | SchemaConflict };
 
 export async function updateBaseCollection(
@@ -116,7 +116,7 @@ export async function updateBaseCollection(
   if (current.fields === null || current.indexes === null)
     return { status: "missing" };
 
-  const applied = parseBaseCollectionCreate({
+  const applied = parseCollectionCreate({
     ...desired,
     fields: JSON.parse(current.fields),
     indexes: JSON.parse(current.indexes),
@@ -125,7 +125,7 @@ export async function updateBaseCollection(
   const existingVisibility = new Map(
     applied.fields.map(({ name, hidden }) => [name, hidden]),
   );
-  const update = compileBaseCollectionUpdate(applied, {
+  const update = compileCollectionUpdate(applied, {
     ...desired,
     fields: desired.fields.map((field) =>
       explicitVisibility.has(field.name)
@@ -153,9 +153,9 @@ type ImportResult =
   | { status: "complete"; revision: string; applied: boolean }
   | { status: SchemaConflict };
 
-export async function importBaseCollectionSnapshot(
+export async function importCollectionSnapshot(
   db: CollectionSchemaDatabase,
-  input: BaseCollectionSnapshotImport,
+  input: CollectionSnapshotImport,
   sessionId: string,
 ): Promise<ImportResult> {
   const catalog = await readCollectionCatalog(db);
@@ -190,13 +190,13 @@ export async function importBaseCollectionSnapshot(
     } else {
       if (entry.isSystem || entry.kind !== desired.kind)
         return { status: "conflict" };
-      const applied = parseBaseCollectionCreate({
+      const applied = parseCollectionCreate({
         ...desired,
         fields: entry.fields,
         indexes: entry.indexes,
       });
       if (!applied) throw new Error("Invalid applied collection");
-      const update = compileBaseCollectionUpdate(applied, desired, "snapshot");
+      const update = compileCollectionUpdate(applied, desired, "snapshot");
       if (!update) return { status: "conflict" };
       if (update.statements.length === 0) continue;
       collectionWrites = updateCollectionWrites(db, update);

@@ -1,5 +1,5 @@
-import type { CollectionSchemaDatabase } from "../schema/apply-base-collection";
-import { parseBaseCollectionDefinition } from "../schema/base-collection";
+import type { CollectionSchemaDatabase } from "../schema/apply-collection";
+import { parseCollectionDefinition } from "../schema/collection-definition";
 import { currentSchemaRevisionSql } from "../schema/revision";
 import { type CatalogCollection, readCollectionCatalog } from "./catalog";
 import type { RecordPage } from "./record-pagination";
@@ -37,7 +37,7 @@ function recordSelection(catalog: CatalogCollection | undefined) {
     );
   } else if (catalog.kind === "base" && !catalog.isSystem) {
     const { isSystem: _isSystem, ...definition } = catalog;
-    const collection = parseBaseCollectionDefinition(definition);
+    const collection = parseCollectionDefinition(definition);
     if (!collection) throw new Error("Invalid applied collection");
     table = collection.name;
     publicFields = collection.fields

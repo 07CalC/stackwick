@@ -1,9 +1,9 @@
 import { liveAdminSessions } from "../auth/admins";
-import type { CollectionSchemaDatabase } from "../schema/apply-base-collection";
+import type { CollectionSchemaDatabase } from "../schema/apply-collection";
 import {
   type FieldDefinition,
-  parseBaseCollectionDefinition,
-} from "../schema/base-collection";
+  parseCollectionDefinition,
+} from "../schema/collection-definition";
 import { currentSchemaRevisionSql } from "../schema/revision";
 import { readCollectionCatalog } from "./catalog";
 import {
@@ -52,7 +52,7 @@ async function readBaseRecordCollection(
   if (!catalog || catalog.isSystem || catalog.kind !== "base") return null;
 
   const { isSystem: _isSystem, ...definition } = catalog;
-  const collection = parseBaseCollectionDefinition(definition);
+  const collection = parseCollectionDefinition(definition);
   if (!collection) throw new Error("Invalid applied collection");
   return { collection, revision };
 }
