@@ -1,11 +1,8 @@
-import { liveAdminSessions } from "../auth/admins";
+import type { CompiledRecordRule } from "../authorization/record-rules";
 import type { CollectionSchemaDatabase } from "../schema/apply-collection";
 import type { FieldDefinition } from "../schema/collection-definition";
 import { currentSchemaRevisionSql } from "../schema/revision";
-import {
-  readWritableRecordCollection,
-  type WritableRecordCollection,
-} from "./catalog";
+import type { WritableRecordCollection } from "./catalog";
 import {
   projectCollectionRecord,
   type RecordColumns,
@@ -25,10 +22,9 @@ export type CreateRecordResult =
 export type UpdateRecordResult =
   | { status: "updated"; record: BaseRecord }
   | { status: RecordWriteFailure | "record_missing" };
-type DeleteRecordResult = "deleted" | "missing" | RecordTargetFailure;
+export type DeleteRecordResult = "deleted" | "missing" | RecordTargetFailure;
 
 const builtIns = ["id", "created_at", "updated_at"];
-const liveSessionSql = `EXISTS (${liveAdminSessions} AND sessions.id = ?)`;
 
 function returningColumns(fields: readonly FieldDefinition[]): string {
   return [
@@ -50,19 +46,19 @@ export async function createBaseRecord(
   db: CollectionSchemaDatabase,
   target: WritableRecordCollection,
   input: unknown,
-  sessionId: string,
+  rule: CompiledRecordRule,
 ): Promise<CreateRecordResult> {
   if (target.kind !== "base") return { status: "missing" };
   const values = parseNewRecordValues(target.fields, input);
   if (!values) return { status: "invalid" };
-  return insertCollectionRecord(db, target, values, sessionId);
+  return insertCollectionRecord(db, target, values, rule);
 }
 
 export async function insertCollectionRecord(
   db: CollectionSchemaDatabase,
   target: WritableRecordCollection,
   values: readonly StoredRecordValue[],
-  sessionId: string,
+  rule: CompiledRecordRule,
   identity: readonly [
     column: "email" | "password_verifier",
     value: string,
@@ -82,7 +78,7 @@ export async function insertCollectionRecord(
     ...values,
     ...identity.map(([, value]) => value),
   ];
-  // One JSON binding leaves room for the session and revision checks on wide tables.
+  // One JSON binding leaves room for the rule, session, and revision checks on wide tables.
   const projectedValues = columns.map(
     (_, index) => `json_extract(input_json, '$[${index}]')`,
   );
@@ -95,10 +91,10 @@ export async function insertCollectionRecord(
       SELECT ${projectedValues.join(", ")}
       FROM (SELECT ? AS input_json)
       WHERE ${currentSchemaRevisionSql} = ?
-        AND EXISTS (${liveAdminSessions} AND sessions.id = ?)
+        AND ${rule.sql}
       RETURNING ${returningColumns(fields)}
     `)
-      .bind(JSON.stringify(stored), revision, sessionId)
+      .bind(JSON.stringify(stored), revision, ...rule.bindings)
       .first<BaseRecord>();
   } catch (error) {
     if (isUniqueConflict(error)) return { status: "conflict" };
@@ -110,11 +106,16 @@ export async function insertCollectionRecord(
       record: projectCollectionRecord(catalogFields, row),
     };
 
-  const session = await db
-    .prepare(`${liveAdminSessions} AND sessions.id = ?`)
-    .bind(sessionId)
-    .first<{ id: string }>();
-  return { status: session ? "conflict" : "unauthorized" };
+  const state = await db
+    .prepare(`
+      SELECT (${rule.sql}) AS authorized,
+        ${currentSchemaRevisionSql} AS revision
+    `)
+    .bind(...rule.bindings)
+    .first<{ authorized: number; revision: string }>();
+  if (!state) throw new Error("Record create state is unavailable");
+  if (!state.authorized) return { status: "unauthorized" };
+  return { status: "conflict" };
 }
 
 export async function updateBaseRecord(
@@ -122,12 +123,12 @@ export async function updateBaseRecord(
   target: WritableRecordCollection,
   id: string,
   input: unknown,
-  sessionId: string,
+  rule: CompiledRecordRule,
 ): Promise<UpdateRecordResult> {
   if (target.kind !== "base") return { status: "missing" };
   const changes = parseRecordUpdate(target.fields, input);
   if (!changes) return { status: "invalid" };
-  return writeRecordUpdate(db, target, id, changes, sessionId);
+  return writeRecordUpdate(db, target, id, changes, rule);
 }
 
 export async function writeRecordUpdate(
@@ -135,7 +136,7 @@ export async function writeRecordUpdate(
   target: WritableRecordCollection,
   id: string,
   changes: readonly RecordFieldValue[],
-  sessionId: string,
+  rule: CompiledRecordRule,
 ): Promise<UpdateRecordResult> {
   if (changes.length === 0) return { status: "invalid" };
 
@@ -156,7 +157,7 @@ export async function writeRecordUpdate(
           SET updated_at = ?, (${columns}) = (
             SELECT ${projectedValues.join(", ")} FROM (SELECT ? AS input_json)
           )
-          WHERE id = ? AND ${currentSchemaRevisionSql} = ? AND ${liveSessionSql}
+          WHERE id = ? AND ${currentSchemaRevisionSql} = ? AND ${rule.sql}
           RETURNING ${returningColumns(fields)}
         `)
         .bind(
@@ -164,10 +165,10 @@ export async function writeRecordUpdate(
           JSON.stringify(values),
           id,
           revision,
-          sessionId,
+          ...rule.bindings,
         ),
       revision,
-      sessionId,
+      rule,
     );
     if (typeof result === "string") return { status: result };
     return {
@@ -182,25 +183,22 @@ export async function writeRecordUpdate(
 
 export async function deleteCollectionRecord(
   db: CollectionSchemaDatabase,
-  collectionName: string,
+  target: WritableRecordCollection,
   id: string,
-  sessionId: string,
+  rule: CompiledRecordRule,
 ): Promise<DeleteRecordResult> {
-  const target = await readWritableRecordCollection(db, collectionName);
-  if (!target) return "missing";
-
   const { name: table, revision } = target;
   const result = await writeRecordById<{ id: string }>(
     db,
     db
       .prepare(`
         DELETE FROM "${table}"
-        WHERE id = ? AND ${currentSchemaRevisionSql} = ? AND ${liveSessionSql}
+        WHERE id = ? AND ${currentSchemaRevisionSql} = ? AND ${rule.sql}
         RETURNING id
       `)
-      .bind(id, revision, sessionId),
+      .bind(id, revision, ...rule.bindings),
     revision,
-    sessionId,
+    rule,
   );
   return typeof result === "string" ? result : "deleted";
 }
@@ -209,16 +207,16 @@ async function writeRecordById<Row extends { id: string }>(
   db: CollectionSchemaDatabase,
   statement: ReturnType<CollectionSchemaDatabase["prepare"]>,
   revision: string,
-  sessionId: string,
+  rule: CompiledRecordRule,
 ): Promise<Row | RecordTargetFailure> {
   // Check the same database state to distinguish a missing row from a rejected write.
   const [write, state] = await db.batch([
     statement,
     db
       .prepare(
-        `SELECT ${currentSchemaRevisionSql} AS revision, ${liveSessionSql} AS authorized`,
+        `SELECT ${currentSchemaRevisionSql} AS revision, (${rule.sql}) AS authorized`,
       )
-      .bind(sessionId),
+      .bind(...rule.bindings),
   ]);
   const [row] = write.results as Row[];
   if (row) return row;

@@ -1,8 +1,6 @@
 import { Hono } from "hono";
-import {
-  type CollectionBindings,
-  collectionRoutes,
-} from "./collections/routes";
+import type { CollectionBindings } from "./collections/bindings";
+import { collectionRoutes } from "./collections/routes";
 import { dashboardRoutes } from "./dashboard";
 import { bootstrapIsReady } from "./readiness/bootstrap";
 

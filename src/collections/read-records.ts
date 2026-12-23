@@ -1,10 +1,7 @@
+import type { CompiledRecordRule } from "../authorization/record-rules";
 import type { CollectionSchemaDatabase } from "../schema/apply-collection";
-import {
-  isCatalogTableName,
-  visibleRecordFields,
-} from "../schema/collection-definition";
 import { currentSchemaRevisionSql } from "../schema/revision";
-import { type CatalogCollection, readCollectionCatalog } from "./catalog";
+import type { WritableRecordCollection } from "./catalog";
 import type { RecordPage } from "./record-pagination";
 import {
   projectCollectionRecord,
@@ -13,7 +10,7 @@ import {
 
 type ProjectedRecord = RecordColumns & Record<string, unknown>;
 
-interface RecordList {
+export interface RecordList {
   page: number;
   perPage: number;
   totalItems: number;
@@ -21,14 +18,9 @@ interface RecordList {
   items: ProjectedRecord[];
 }
 
-function recordSelection(catalog: CatalogCollection | undefined) {
-  if (!catalog) return null;
-
-  const { name: table, isSystem } = catalog;
-  if (!isCatalogTableName(table, isSystem))
-    throw new Error("Invalid applied collection name");
-
-  const fields = visibleRecordFields(catalog.fields);
+function recordSelection(target: WritableRecordCollection) {
+  const { name: table } = target;
+  const fields = target.fields.filter(({ hidden }) => !hidden);
   const columns = [
     "id",
     "created_at",
@@ -42,30 +34,40 @@ function recordSelection(catalog: CatalogCollection | undefined) {
 
 export async function listCollectionRecords(
   db: CollectionSchemaDatabase,
-  name: string,
+  target: WritableRecordCollection,
   { page, perPage, offset }: RecordPage,
-): Promise<RecordList | "schema_conflict" | null> {
-  const {
-    revision,
-    collections: [catalog],
-  } = await readCollectionCatalog(db, name);
-  const selection = recordSelection(catalog);
-  if (!selection) return null;
-
-  const { table, columns, fields } = selection;
-  const [count, records] = await db.batch([
-    db.prepare(
-      `SELECT count(*) AS totalItems, ${currentSchemaRevisionSql} AS revision FROM "${table}"`,
-    ),
+  rule: CompiledRecordRule,
+): Promise<RecordList | "schema_conflict" | "unauthorized"> {
+  const { table, columns, fields } = recordSelection(target);
+  const revision = target.revision;
+  const [state, count, records] = await db.batch([
+    db
+      .prepare(
+        `SELECT ${currentSchemaRevisionSql} AS revision, (${rule.sql}) AS authorized`,
+      )
+      .bind(...rule.bindings),
+    db
+      .prepare(
+        `SELECT count(*) AS totalItems, ${currentSchemaRevisionSql} AS revision
+         FROM "${table}" WHERE ${rule.sql}`,
+      )
+      .bind(...rule.bindings),
     db
       .prepare(`
         SELECT ${columns} FROM "${table}"
-        WHERE ${currentSchemaRevisionSql} = ?
+        WHERE ${currentSchemaRevisionSql} = ? AND ${rule.sql}
         ORDER BY created_at DESC, id ASC
         LIMIT ? OFFSET ?
       `)
-      .bind(revision, perPage, offset),
+      .bind(revision, ...rule.bindings, perPage, offset),
   ]);
+  const current = state.results[0] as
+    | { revision: string; authorized: number }
+    | undefined;
+  if (!current) throw new Error("Catalog revision is unavailable");
+  if (!current.authorized) return "unauthorized";
+  if (current.revision !== revision) return "schema_conflict";
+
   const totals = count.results[0] as
     | { totalItems: number; revision: string }
     | undefined;
@@ -87,34 +89,33 @@ export async function listCollectionRecords(
 
 export async function viewCollectionRecord(
   db: CollectionSchemaDatabase,
-  name: string,
+  target: WritableRecordCollection,
   id: string,
+  rule: CompiledRecordRule,
 ): Promise<
-  | ProjectedRecord
-  | "collection_not_found"
-  | "record_not_found"
-  | "schema_conflict"
+  ProjectedRecord | "record_not_found" | "schema_conflict" | "unauthorized"
 > {
-  const {
-    revision,
-    collections: [catalog],
-  } = await readCollectionCatalog(db, name);
-  const selection = recordSelection(catalog);
-  if (!selection) return "collection_not_found";
-
-  const { table, columns, fields } = selection;
+  const { table, columns, fields } = recordSelection(target);
+  const revision = target.revision;
   const [state, records] = await db.batch([
-    db.prepare(`SELECT ${currentSchemaRevisionSql} AS revision`),
+    db
+      .prepare(
+        `SELECT ${currentSchemaRevisionSql} AS revision, (${rule.sql}) AS authorized`,
+      )
+      .bind(...rule.bindings),
     db
       .prepare(`
         SELECT ${columns} FROM "${table}"
-        WHERE id = ? AND ${currentSchemaRevisionSql} = ?
+        WHERE id = ? AND ${currentSchemaRevisionSql} = ? AND ${rule.sql}
       `)
-      .bind(id, revision),
+      .bind(id, revision, ...rule.bindings),
   ]);
   // Check visibility at the same database snapshot as the record lookup.
-  const current = state.results[0] as { revision: string } | undefined;
+  const current = state.results[0] as
+    | { revision: string; authorized: number }
+    | undefined;
   if (!current) throw new Error("Catalog revision is unavailable");
+  if (!current.authorized) return "unauthorized";
   if (current.revision !== revision) return "schema_conflict";
 
   const [record] = records.results as ProjectedRecord[];

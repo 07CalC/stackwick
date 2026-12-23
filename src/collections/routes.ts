@@ -1,26 +1,19 @@
 import { Hono } from "hono";
 import { bodyLimit } from "hono/body-limit";
-import {
-  type AccountCreateInput,
-  type AccountCredentials,
-  type AccountUpdateInput,
-  createAuthAccount,
-  readCollectionIdentity,
-  updateAuthAccount,
-} from "../auth/accounts";
+import { parseCredentials } from "../auth/account-input";
+import { readCollectionIdentity } from "../auth/accounts";
 import { resolveAdminSession } from "../auth/admins";
+import { readBearerToken } from "../auth/request-session";
 import {
   loginCollectionAccount,
   logoutCollectionSession,
 } from "../auth/sessions";
 import {
   applyCollection,
-  type CollectionSchemaDatabase,
   importCollectionSnapshot,
   updateCollection,
 } from "../schema/apply-collection";
 import {
-  hasOnlyKeys,
   parseCollectionCreate,
   parseCollectionUpdate,
 } from "../schema/collection-definition";
@@ -28,108 +21,9 @@ import {
   createSchemaSnapshot,
   parseCollectionSnapshotImport,
 } from "../schema/snapshot";
-import { readCollectionCatalog, readWritableRecordCollection } from "./catalog";
-import { listCollectionRecords, viewCollectionRecord } from "./read-records";
-import { parseRecordPage } from "./record-pagination";
-import {
-  type CreateRecordResult,
-  createBaseRecord,
-  deleteCollectionRecord,
-  updateBaseRecord,
-} from "./write-records";
-
-export type CollectionBindings = {
-  DB: CollectionSchemaDatabase;
-};
-
-function readBearerToken(
-  authorization: string | undefined,
-): string | undefined {
-  return /^Bearer ([^\s]+)$/i.exec(authorization ?? "")?.[1];
-}
-
-interface CredentialInputError {
-  field: "body" | "name" | "email" | "password";
-  message: string;
-}
-
-function parseEmail(value: unknown): string | CredentialInputError {
-  const email = typeof value === "string" ? value.trim().toLowerCase() : "";
-  if (email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
-    return {
-      field: "email",
-      message:
-        "Enter an email address with a domain such as example.com. The address can be up to 254 characters.",
-    };
-  }
-  return email;
-}
-
-function parsePassword(value: unknown): string | CredentialInputError {
-  if (typeof value !== "string" || [...value].length < 15) {
-    return {
-      field: "password",
-      message: "Use a password with at least 15 characters.",
-    };
-  }
-  if (new TextEncoder().encode(value).length > 1024) {
-    return {
-      field: "password",
-      message: "Use a password with at most 1,024 UTF-8 bytes.",
-    };
-  }
-  return value;
-}
-
-function parseCredentials(
-  body: unknown,
-): AccountCredentials | CredentialInputError {
-  if (!hasOnlyKeys(body, ["email", "password"])) {
-    return {
-      field: "body",
-      message: "Send email and password in a JSON object.",
-    };
-  }
-
-  const email = parseEmail(body.email);
-  if (typeof email !== "string") return email;
-  const password = parsePassword(body.password);
-  if (typeof password !== "string") return password;
-  return { email, password };
-}
-
-function parseAccountCreateInput(body: unknown): AccountCreateInput | null {
-  if (
-    typeof body !== "object" ||
-    body === null ||
-    !("email" in body) ||
-    !("password" in body)
-  ) {
-    return null;
-  }
-  const { email, password, ...fields } = body;
-  const credentials = parseCredentials({ email, password });
-  return "field" in credentials ? null : { credentials, fields };
-}
-
-function parseAccountUpdateInput(body: unknown): AccountUpdateInput | null {
-  if (typeof body !== "object" || body === null || Array.isArray(body)) {
-    return null;
-  }
-  const { email, password, ...fields } = body as Record<string, unknown>;
-  const credentials: AccountUpdateInput["credentials"] = {};
-  if (Object.hasOwn(body, "email")) {
-    const parsed = parseEmail(email);
-    if (typeof parsed !== "string") return null;
-    credentials.email = parsed;
-  }
-  if (Object.hasOwn(body, "password")) {
-    const parsed = parsePassword(password);
-    if (typeof parsed !== "string") return null;
-    credentials.password = parsed;
-  }
-  return { credentials, fields };
-}
+import type { CollectionBindings } from "./bindings";
+import { readCollectionCatalog } from "./catalog";
+import { recordRoutes } from "./record-routes";
 
 const collectionRoutes = new Hono<{ Bindings: CollectionBindings }>();
 
@@ -284,188 +178,7 @@ collectionRoutes.patch(
   },
 );
 
-collectionRoutes.get("/:collection/records", async (context) => {
-  context.header("Cache-Control", "no-store");
-  const token = readBearerToken(context.req.header("Authorization"));
-  try {
-    if (!token || !(await resolveAdminSession(context.env.DB, token))) {
-      context.header("WWW-Authenticate", "Bearer");
-      return context.json({ error: "unauthorized" }, 401);
-    }
-    const page = parseRecordPage(
-      context.req.query("page"),
-      context.req.query("perPage"),
-    );
-    if (!page) return context.json({ error: "invalid_pagination" }, 400);
-    const records = await listCollectionRecords(
-      context.env.DB,
-      context.req.param("collection"),
-      page,
-    );
-    if (records === "schema_conflict")
-      return context.json({ error: "schema_conflict" }, 409);
-    if (!records) return context.json({ error: "collection_not_found" }, 404);
-    return context.json(records);
-  } catch {
-    return context.json({ error: "list_unavailable" }, 503);
-  }
-});
-
-collectionRoutes.get("/:collection/records/:id", async (context) => {
-  context.header("Cache-Control", "no-store");
-  const token = readBearerToken(context.req.header("Authorization"));
-  try {
-    const { DB: db } = context.env;
-    if (!token || !(await resolveAdminSession(db, token))) {
-      context.header("WWW-Authenticate", "Bearer");
-      return context.json({ error: "unauthorized" }, 401);
-    }
-
-    const result = await viewCollectionRecord(
-      db,
-      context.req.param("collection"),
-      context.req.param("id"),
-    );
-    if (result === "schema_conflict")
-      return context.json({ error: result }, 409);
-    if (typeof result === "string") return context.json({ error: result }, 404);
-    return context.json(result);
-  } catch {
-    return context.json({ error: "view_unavailable" }, 503);
-  }
-});
-
-collectionRoutes.patch(
-  "/:collection/records/:id",
-  bodyLimit({ maxSize: 8192 }),
-  async (context) => {
-    context.header("Cache-Control", "no-store");
-    const { DB: db } = context.env;
-    const token = readBearerToken(context.req.header("Authorization"));
-    try {
-      const session = token ? await resolveAdminSession(db, token) : null;
-      if (!session) {
-        context.header("WWW-Authenticate", "Bearer");
-        return context.json({ error: "unauthorized" }, 401);
-      }
-
-      const body: unknown = await context.req.json().catch(() => null);
-      const target = await readWritableRecordCollection(
-        db,
-        context.req.param("collection"),
-      );
-      if (!target) return context.json({ error: "collection_not_found" }, 404);
-
-      const id = context.req.param("id");
-      const result =
-        target.kind === "auth"
-          ? await (async () => {
-              const input = parseAccountUpdateInput(body);
-              if (!input) return { status: "invalid" as const };
-              return updateAuthAccount(db, target, id, input, session.id);
-            })()
-          : await updateBaseRecord(db, target, id, body, session.id);
-      switch (result.status) {
-        case "updated":
-          return context.json(result.record);
-        case "missing":
-          return context.json({ error: "collection_not_found" }, 404);
-        case "record_missing":
-          return context.json({ error: "record_not_found" }, 404);
-        case "invalid":
-          return context.json({ error: "invalid_record" }, 400);
-        case "conflict":
-          return context.json({ error: "update_conflict" }, 409);
-        case "unauthorized":
-          context.header("WWW-Authenticate", "Bearer");
-          return context.json({ error: "unauthorized" }, 401);
-      }
-    } catch {
-      return context.json({ error: "update_unavailable" }, 503);
-    }
-  },
-);
-
-collectionRoutes.delete("/:collection/records/:id", async (context) => {
-  context.header("Cache-Control", "no-store");
-  const { DB: db } = context.env;
-  const token = readBearerToken(context.req.header("Authorization"));
-  try {
-    const session = token ? await resolveAdminSession(db, token) : null;
-    const result = session
-      ? await deleteCollectionRecord(
-          db,
-          context.req.param("collection"),
-          context.req.param("id"),
-          session.id,
-        )
-      : "unauthorized";
-
-    switch (result) {
-      case "deleted":
-        return context.body(null, 204);
-      case "missing":
-        return context.json({ error: "collection_not_found" }, 404);
-      case "record_missing":
-        return context.json({ error: "record_not_found" }, 404);
-      case "conflict":
-        return context.json({ error: "schema_conflict" }, 409);
-      case "unauthorized":
-        context.header("WWW-Authenticate", "Bearer");
-        return context.json({ error: "unauthorized" }, 401);
-    }
-  } catch {
-    return context.json({ error: "delete_unavailable" }, 503);
-  }
-});
-
-collectionRoutes.post(
-  "/:collection/records",
-  bodyLimit({ maxSize: 8192 }),
-  async (context) => {
-    context.header("Cache-Control", "no-store");
-    const { DB: db } = context.env;
-    const token = readBearerToken(context.req.header("Authorization"));
-    try {
-      const session = token ? await resolveAdminSession(db, token) : null;
-      if (!session) {
-        context.header("WWW-Authenticate", "Bearer");
-        return context.json({ error: "unauthorized" }, 401);
-      }
-
-      const target = await readWritableRecordCollection(
-        db,
-        context.req.param("collection"),
-      );
-      if (!target) return context.json({ error: "collection_not_found" }, 404);
-
-      const body: unknown = await context.req.json().catch(() => null);
-      let result: CreateRecordResult;
-      if (target.kind === "auth") {
-        const input = parseAccountCreateInput(body);
-        if (!input) return context.json({ error: "invalid_credentials" }, 400);
-        result = await createAuthAccount(db, target, input, session.id);
-      } else {
-        result = await createBaseRecord(db, target, body, session.id);
-      }
-      switch (result.status) {
-        case "created":
-          return context.json(result.record, 201);
-        case "missing":
-          return context.json({ error: "collection_not_found" }, 404);
-        case "invalid":
-          return context.json({ error: "invalid_record" }, 400);
-        case "conflict":
-          return context.json({ error: "create_conflict" }, 409);
-        case "unauthorized":
-          context.header("WWW-Authenticate", "Bearer");
-          return context.json({ error: "unauthorized" }, 401);
-      }
-    } catch {
-      return context.json({ error: "create_unavailable" }, 503);
-    }
-  },
-);
+collectionRoutes.route("/", recordRoutes);
 
 collectionRoutes.post(
   "/:collection/auth-with-password",

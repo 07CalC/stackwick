@@ -1,3 +1,4 @@
+import type { CompiledRecordRule } from "../authorization/record-rules";
 import type { WritableRecordCollection } from "../collections/catalog";
 import {
   projectCollectionRecord,
@@ -43,14 +44,14 @@ export async function createAuthAccount(
   db: CollectionSchemaDatabase,
   target: WritableRecordCollection,
   { credentials, fields }: AccountCreateInput,
-  sessionId: string,
+  rule: CompiledRecordRule,
 ): Promise<CreateRecordResult> {
   if (target.kind !== "auth") return { status: "missing" };
   const values = parseNewRecordValues(target.fields, fields);
   if (!values) return { status: "invalid" };
 
   const verifier = await createPasswordVerifier(credentials.password);
-  return insertCollectionRecord(db, target, values, sessionId, [
+  return insertCollectionRecord(db, target, values, rule, [
     ["email", credentials.email],
     ["password_verifier", verifier],
   ]);
@@ -61,7 +62,7 @@ export async function updateAuthAccount(
   target: WritableRecordCollection,
   id: string,
   { credentials, fields }: AccountUpdateInput,
-  sessionId: string,
+  rule: CompiledRecordRule,
 ): Promise<UpdateRecordResult> {
   if (target.kind !== "auth") return { status: "missing" };
   const changes = parseRecordChanges(target.fields, fields);
@@ -76,7 +77,7 @@ export async function updateAuthAccount(
     ]);
   }
   if (changes.length === 0) return { status: "invalid" };
-  return writeRecordUpdate(db, target, id, changes, sessionId);
+  return writeRecordUpdate(db, target, id, changes, rule);
 }
 
 type AccountRecord = RecordColumns & Record<string, unknown>;
