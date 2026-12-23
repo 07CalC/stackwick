@@ -141,8 +141,16 @@ function SignIn({
                 type="password"
                 name="password"
                 autoComplete={setup ? "new-password" : "current-password"}
+                aria-describedby={
+                  setup ? "setup-password-requirements" : undefined
+                }
                 required
               />
+              {setup && (
+                <small id="setup-password-requirements" className="muted">
+                  At least 15 characters.
+                </small>
+              )}
             </label>
             {setup && (
               <label>

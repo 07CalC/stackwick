@@ -234,12 +234,42 @@ test("admin me returns the session's public record and respects logout", async (
       },
       body: body ? JSON.stringify(body) : undefined,
     });
-  for (const fields of [{}, { name: null }, { name: "   " }]) {
-    assert.equal(
-      (await post("records", secret, { ...credentials, ...fields })).status,
-      400,
-    );
-  }
+  await t.test(
+    "first-admin setup identifies invalid input without echoing credentials",
+    async () => {
+      for (const [input, field, message] of [
+        [{ ...credentials }, "name", /non-blank name/],
+        [{ ...credentials, name: "   " }, "name", /non-blank name/],
+        [
+          { ...credentials, name: "First Admin", email: "admin@localhost" },
+          "email",
+          /email address with a domain/,
+        ],
+        [
+          { ...credentials, name: "First Admin", password: "é".repeat(14) },
+          "password",
+          /at least 15 characters/,
+        ],
+        [
+          { ...credentials, name: "First Admin", password: "🙂".repeat(257) },
+          "password",
+          /at most 1,024 UTF-8 bytes/,
+        ],
+      ]) {
+        const response = await post("records", secret, input);
+        assert.equal(response.status, 400);
+        const result = await response.json();
+        assert.deepEqual(Object.keys(result).sort(), [
+          "error",
+          "field",
+          "message",
+        ]);
+        assert.equal(result.error, "invalid_credentials");
+        assert.equal(result.field, field);
+        assert.match(result.message, message);
+      }
+    },
+  );
   assert.equal(
     (await post("records", secret, { ...credentials, name: "  First Admin  " }))
       .status,

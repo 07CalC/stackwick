@@ -23,6 +23,7 @@ import {
   updateBaseCollection,
 } from "../schema/apply-collection";
 import {
+  hasOnlyKeys,
   parseBaseCollectionUpdate,
   parseCollectionCreate,
 } from "../schema/collection-definition";
@@ -52,41 +53,63 @@ function readBearerToken(
   return /^Bearer ([^\s]+)$/i.exec(authorization ?? "")?.[1];
 }
 
-function parseCredentials(body: unknown): AccountCredentials | null {
-  if (
-    typeof body !== "object" ||
-    body === null ||
-    !("email" in body) ||
-    !("password" in body) ||
-    Object.keys(body).length !== 2 ||
-    typeof body.email !== "string" ||
-    typeof body.password !== "string"
-  ) {
-    return null;
+interface CredentialInputError {
+  field: "body" | "name" | "email" | "password";
+  message: string;
+}
+
+function parseCredentials(
+  body: unknown,
+): AccountCredentials | CredentialInputError {
+  if (!hasOnlyKeys(body, ["email", "password"])) {
+    return {
+      field: "body",
+      message: "Send email and password in a JSON object.",
+    };
   }
 
-  const email = body.email.trim().toLowerCase();
+  const email =
+    typeof body.email === "string" ? body.email.trim().toLowerCase() : "";
   const { password } = body;
-  if (
-    email.length > 254 ||
-    !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) ||
-    [...password].length < 15 ||
-    new TextEncoder().encode(password).length > 1024
-  ) {
-    return null;
+  if (email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+    return {
+      field: "email",
+      message:
+        "Enter an email address with a domain such as example.com. The address can be up to 254 characters.",
+    };
+  }
+  if (typeof password !== "string" || [...password].length < 15) {
+    return {
+      field: "password",
+      message: "Use a password with at least 15 characters.",
+    };
+  }
+  if (new TextEncoder().encode(password).length > 1024) {
+    return {
+      field: "password",
+      message: "Use a password with at most 1,024 UTF-8 bytes.",
+    };
   }
   return { email, password };
 }
 
-function parseAdminCreateInput(body: unknown): AdminCreateInput | null {
-  if (typeof body !== "object" || body === null || !("name" in body))
-    return null;
+function parseAdminCreateInput(
+  body: unknown,
+): AdminCreateInput | CredentialInputError {
+  if (!hasOnlyKeys(body, ["name", "email", "password"])) {
+    return {
+      field: "body",
+      message: "Send name, email, and password in a JSON object.",
+    };
+  }
   const { name, ...loginFields } = body;
-  if (typeof name !== "string") return null;
-  const trimmedName = name.trim();
+  const trimmedName = typeof name === "string" ? name.trim() : "";
+  if (!trimmedName)
+    return { field: "name", message: "Enter a non-blank name." };
   const credentials = parseCredentials(loginFields);
-  if (!credentials || !trimmedName) return null;
-  return { ...credentials, name: trimmedName };
+  return "field" in credentials
+    ? credentials
+    : { ...credentials, name: trimmedName };
 }
 
 function parseAccountCreateInput(body: unknown): AccountCreateInput | null {
@@ -100,7 +123,7 @@ function parseAccountCreateInput(body: unknown): AccountCreateInput | null {
   }
   const { email, password, ...fields } = body;
   const credentials = parseCredentials({ email, password });
-  return credentials ? { credentials, fields } : null;
+  return "field" in credentials ? null : { credentials, fields };
 }
 
 const collectionRoutes = new Hono<{ Bindings: CollectionBindings }>();
@@ -430,7 +453,8 @@ collectionRoutes.post(
       const input = parseAdminCreateInput(
         await context.req.json().catch(() => null),
       );
-      if (!input) return context.json({ error: "invalid_credentials" }, 400);
+      if ("field" in input)
+        return context.json({ error: "invalid_credentials", ...input }, 400);
 
       const created = await createAdmin(
         db,
@@ -457,7 +481,7 @@ collectionRoutes.post(
     const credentials = parseCredentials(
       await context.req.json().catch(() => null),
     );
-    if (!credentials)
+    if ("field" in credentials)
       return context.json({ error: "invalid_credentials" }, 400);
 
     try {

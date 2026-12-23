@@ -61,6 +61,7 @@ export class ApiError extends Error {
   constructor(
     readonly status: number,
     readonly code: string,
+    readonly detail?: string,
   ) {
     super(code);
   }
@@ -91,6 +92,7 @@ export function apiRequest(token?: string): Request {
       throw new ApiError(
         response.status,
         typeof payload?.error === "string" ? payload.error : "request_failed",
+        typeof payload?.message === "string" ? payload.message : undefined,
       );
     }
     if (response.status === 204) return undefined as T;
@@ -121,5 +123,11 @@ export function messageFor(error: unknown): string {
     return "This request is larger than the API allows.";
   if (error.status === 503)
     return "The Worker could not complete the request. Check that the database is ready.";
+  if (
+    error.status === 400 &&
+    error.code === "invalid_credentials" &&
+    error.detail
+  )
+    return error.detail;
   return messages[error.code] ?? `The request failed (${error.status}).`;
 }
