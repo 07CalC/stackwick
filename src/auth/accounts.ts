@@ -1,7 +1,4 @@
-import {
-  type AppliedCollection,
-  readApplicationCollection,
-} from "../collections/catalog";
+import type { AppliedCollection } from "../collections/catalog";
 import {
   projectCollectionRecord,
   type RecordColumns,
@@ -12,11 +9,12 @@ import {
   insertCollectionRecord,
 } from "../collections/write-records";
 import type { CollectionSchemaDatabase } from "../schema/apply-collection";
+import { visibleAuthFields } from "../schema/collection-definition";
 import { currentSchemaRevisionSql } from "../schema/revision";
-import { readAdminIdentity } from "./admins";
 import { createPasswordVerifier } from "./password";
 import {
   liveCollectionSessionRowsSql,
+  readAuthCollection,
   sessionTokenPattern,
   tokenVerifier,
 } from "./sessions";
@@ -56,36 +54,28 @@ export async function readCollectionIdentity(
   name: string,
   token: string | undefined,
 ): Promise<AccountRecord | "collection_not_found" | "schema_conflict" | null> {
-  if (name === "__admins") {
-    const identity = token ? await readAdminIdentity(db, token) : null;
-    if (!identity) return null;
-    const { fields, ...record } = identity;
-    return projectCollectionRecord(JSON.parse(fields), record);
-  }
-
-  const applied = await readApplicationCollection(db, name);
-  if (applied?.collection.kind !== "auth") return "collection_not_found";
+  const collection = await readAuthCollection(db, name);
+  if (!collection) return "collection_not_found";
   if (!token || !sessionTokenPattern.test(token)) return null;
 
-  const { collection, revision } = applied;
+  const { name: table, fields, isSystem, revision } = collection;
+  const visibleFields = visibleAuthFields(fields);
   const columns = [
     "account.id",
     "account.created_at",
     "account.updated_at",
-    ...collection.fields
-      .filter((field) => !field.hidden)
-      .map((field) => `account."${field.name}"`),
+    ...visibleFields.map((field) => `account."${field.name}"`),
   ].join(", ");
   // Reserved SQL alias cannot collide with a declared application field.
   const identity = await db
     .prepare(`
       SELECT ${columns}, ${currentSchemaRevisionSql} AS __revision
-      ${liveCollectionSessionRowsSql(collection.name)}
+      ${liveCollectionSessionRowsSql(table)}
     `)
-    .bind(collection.name, tokenVerifier(token), 0)
+    .bind(table, tokenVerifier(token), Number(isSystem))
     .first<AccountRecord & { __revision: string }>();
   if (!identity) return null;
   const { __revision: currentRevision, ...record } = identity;
   if (currentRevision !== revision) return "schema_conflict";
-  return projectCollectionRecord(collection.fields, record);
+  return projectCollectionRecord(visibleFields, record);
 }

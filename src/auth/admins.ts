@@ -45,20 +45,6 @@ interface AdminIdentity {
   fields: string;
 }
 
-export async function readAdminIdentity(
-  db: AdminDatabase,
-  token: string,
-): Promise<AdminIdentity | null> {
-  if (!sessionTokenPattern.test(token)) return null;
-  return db
-    .prepare(`
-      SELECT admins.id, admins.created_at, admins.updated_at, admins.email, admins.name, collection.fields
-      ${liveAdminSessionRows} AND sessions.token_verifier = ?
-    `)
-    .bind(tokenVerifier(token))
-    .first<AdminIdentity>();
-}
-
 export async function resolveAdminSession(
   db: AdminDatabase,
   token: string,

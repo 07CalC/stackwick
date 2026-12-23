@@ -18,6 +18,8 @@ A create-record request reaches one route regardless of client. The HTTP boundar
 
 The shared create-record route dispatches auth account creation to the auth module, which owns password handling. For `__admins`, the write checks for a live admin session, or atomically checks that the collection is empty when the caller presents the Worker setup secret. The applied catalog supplies the same response projection for account records and application records.
 
+Login, `me`, and logout use the same auth collection lookup for every account. The catalog identifies the auth table and its visible fields. The session stays scoped to that table and account. Operator authorization checks for a live session in the reserved system collection.
+
 ## Local and hosted boundaries
 
 The local server runs the same Worker with simulated bindings. There is no separate dev backend. The standalone backend owns schema tooling and project scripts. The CLI repo should rely on the tagged project's documented command contract, not import Worker internals or carry a second schema compiler.

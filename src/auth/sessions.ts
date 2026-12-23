@@ -1,12 +1,21 @@
 import { createHash, randomBytes } from "node:crypto";
-import { readApplicationCollection } from "../collections/catalog";
+import {
+  type CatalogCollection,
+  readCollectionCatalog,
+} from "../collections/catalog";
 import type { CollectionSchemaDatabase } from "../schema/apply-collection";
+import { isSchemaName } from "../schema/collection-definition";
 import type { AccountCredentials } from "./accounts";
 import { verifyPassword } from "./password";
 
 interface IssuedSession {
   token: string;
   expiresAt: number;
+}
+
+interface AuthCollection
+  extends Pick<CatalogCollection, "name" | "fields" | "isSystem"> {
+  revision: string;
 }
 
 export const sessionTokenPattern = /^[\w-]{43}$/;
@@ -17,13 +26,23 @@ export function tokenVerifier(token: string): string {
   return createHash("sha256").update(token).digest("hex");
 }
 
-async function authCollectionTable(
+export async function readAuthCollection(
   db: CollectionSchemaDatabase,
   name: string,
-): Promise<string | null> {
-  if (name === "__admins") return "__admins";
-  const applied = await readApplicationCollection(db, name);
-  return applied?.collection.kind === "auth" ? applied.collection.name : null;
+): Promise<AuthCollection | null> {
+  const {
+    revision,
+    collections: [catalog],
+  } = await readCollectionCatalog(db, name);
+  if (catalog?.kind !== "auth") return null;
+
+  const { name: table, fields, isSystem } = catalog;
+  // Bootstrap owns the system namespace. Application names use the schema validator.
+  const validName = isSystem
+    ? /^__[a-z][a-z0-9_]*$/.test(table)
+    : isSchemaName(table);
+  if (!validName) throw new Error("Invalid auth collection name");
+  return { name: table, fields, isSystem, revision };
 }
 
 export async function loginCollectionAccount(
@@ -31,8 +50,9 @@ export async function loginCollectionAccount(
   name: string,
   { email, password }: AccountCredentials,
 ): Promise<IssuedSession | "collection_not_found" | null> {
-  const table = await authCollectionTable(db, name);
-  if (!table) return "collection_not_found";
+  const collection = await readAuthCollection(db, name);
+  if (!collection) return "collection_not_found";
+  const { name: table, isSystem } = collection;
 
   const account = await db
     .prepare(`SELECT id, password_verifier FROM "${table}" WHERE email = ?`)
@@ -64,7 +84,7 @@ export async function loginCollectionAccount(
       now,
       expiresAt,
       table,
-      Number(table === "__admins"),
+      Number(isSystem),
       account.id,
       email,
       account.password_verifier,
@@ -92,17 +112,18 @@ export async function logoutCollectionSession(
   name: string,
   token: string | undefined,
 ): Promise<LogoutResult> {
-  const table = await authCollectionTable(db, name);
-  if (!table) return "collection_not_found";
+  const collection = await readAuthCollection(db, name);
+  if (!collection) return "collection_not_found";
   if (!token || !sessionTokenPattern.test(token)) return "unauthorized";
 
+  const { name: table, isSystem } = collection;
   const session = await db
     .prepare(`
       UPDATE __sessions SET revoked_at = unixepoch()
       WHERE id = (SELECT sessions.id ${liveCollectionSessionRowsSql(table)})
       RETURNING id
     `)
-    .bind(table, tokenVerifier(token), Number(table === "__admins"))
+    .bind(table, tokenVerifier(token), Number(isSystem))
     .first<{ id: string }>();
   return session ? "revoked" : "unauthorized";
 }

@@ -72,7 +72,7 @@ export function parseSchemaApplyIdentity({
   return { id, parentRevision };
 }
 
-function isSchemaName(value: unknown): value is string {
+export function isSchemaName(value: unknown): value is string {
   return (
     typeof value === "string" &&
     /^[a-z][a-z0-9_]*$/.test(value) &&
@@ -96,6 +96,26 @@ function parseField(input: unknown): FieldDefinition | null {
     return null;
   }
   return { name, type: type as ScalarType, required, hidden };
+}
+
+export function visibleAuthFields(
+  fields: readonly Record<string, unknown>[],
+): FieldDefinition[] {
+  const visible: FieldDefinition[] = [];
+  for (const definition of fields) {
+    if (
+      definition.hidden !== false ||
+      (typeof definition.name === "string" &&
+        reservedAuthFields.has(definition.name))
+    ) {
+      continue;
+    }
+    const field = parseField(definition);
+    if (!field || builtInFields.includes(field.name))
+      throw new Error("Invalid visible auth field");
+    visible.push(field);
+  }
+  return visible;
 }
 
 function parseIndex(

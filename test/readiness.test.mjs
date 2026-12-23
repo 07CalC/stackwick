@@ -1065,6 +1065,40 @@ test("an admin can provision accounts in ordinary auth collections", async (t) =
         );
       },
     );
+
+    await t.test("auth session routes reject base collections", async () => {
+      const base = await post(
+        "",
+        {
+          id: "contacts",
+          parentRevision,
+          name: "contacts",
+          kind: "base",
+          fields: [
+            { name: "email", type: "text" },
+            { name: "password_verifier", type: "text" },
+          ],
+        },
+        token,
+      );
+      assert.equal(base.status, 201);
+      const ordinaryToken = accountTokens.get("partners");
+      for (const response of [
+        await post("/contacts/auth/login", credentials),
+        await worker.fetch(
+          new URL("/api/collections/contacts/auth/me", origin),
+          {
+            headers: { Authorization: `Bearer ${ordinaryToken}` },
+          },
+        ),
+        await post("/contacts/auth/logout", undefined, ordinaryToken),
+      ]) {
+        assert.equal(response.status, 404);
+        assert.deepEqual(await response.json(), {
+          error: "collection_not_found",
+        });
+      }
+    });
   } finally {
     await worker.dispose();
   }
