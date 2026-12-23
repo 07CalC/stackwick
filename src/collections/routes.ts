@@ -24,7 +24,11 @@ import {
   createSchemaSnapshot,
   parseBaseCollectionSnapshotImport,
 } from "../schema/snapshot";
-import { createBaseRecord, updateBaseRecord } from "./base-records";
+import {
+  createBaseRecord,
+  deleteBaseRecord,
+  updateBaseRecord,
+} from "./base-records";
 import { readCollectionCatalog } from "./catalog";
 import { listCollectionRecords, viewCollectionRecord } from "./read-records";
 import { parseRecordPage } from "./record-pagination";
@@ -318,6 +322,39 @@ collectionRoutes.patch(
     }
   },
 );
+
+collectionRoutes.delete("/:collection/records/:id", async (context) => {
+  context.header("Cache-Control", "no-store");
+  const { DB: db } = context.env;
+  const token = readBearerToken(context.req.header("Authorization"));
+  try {
+    const session = token ? await resolveAdminSession(db, token) : null;
+    const result = session
+      ? await deleteBaseRecord(
+          db,
+          context.req.param("collection"),
+          context.req.param("id"),
+          session.id,
+        )
+      : "unauthorized";
+
+    switch (result) {
+      case "deleted":
+        return context.body(null, 204);
+      case "missing":
+        return context.json({ error: "collection_not_found" }, 404);
+      case "record_missing":
+        return context.json({ error: "record_not_found" }, 404);
+      case "conflict":
+        return context.json({ error: "schema_conflict" }, 409);
+      case "unauthorized":
+        context.header("WWW-Authenticate", "Bearer");
+        return context.json({ error: "unauthorized" }, 401);
+    }
+  } catch {
+    return context.json({ error: "delete_unavailable" }, 503);
+  }
+});
 
 collectionRoutes.post(
   "/:collection/records",

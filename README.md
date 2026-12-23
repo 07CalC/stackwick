@@ -2,7 +2,7 @@
 
 An open-source backend you deploy to your own Cloudflare account.
 
-**Status** · Early v0.1 scaffold with a Worker, D1 bootstrap, readiness, admin accounts and sessions, catalog reads, base collection schema writes and snapshots, and record creation, listing, lookup by ID, and base record updates. Other collection operations are pending. v0.1 is a proof of concept for development use.
+**Status** · Early v0.1 scaffold with a Worker, D1 bootstrap, readiness, admin accounts and sessions, catalog reads, base collection schema writes and snapshots, and base record CRUD. Other collection operations are pending. v0.1 is a proof of concept for development use.
 
 The v0.1 design puts a collection API and a same-origin operator dashboard behind one Cloudflare Worker and one D1 database. Operators own the deployment. The standalone backend provides its own project tools, which the optional CLI uses.
 

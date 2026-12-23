@@ -38,6 +38,10 @@ The response is `{ page, perPage, totalItems, totalPages, items }`. `items` hold
 
 Invalid bodies yield `400`. An unknown or unsupported collection yields `404` with `collection_not_found`, and an unknown record yields `404` with `record_not_found`. A unique-index conflict or overlapping schema save can yield `409` with `update_conflict`. The record is unchanged after a rejected update.
 
+### Delete a base record
+
+`DELETE /api/collections/:collection/records/:id` requires a live admin session and currently supports base collections. A successful deletion returns `204` with an empty body. An unknown or unsupported collection yields `404` with `collection_not_found`. A missing or previously deleted record yields `404` with `record_not_found`. An overlapping schema save can yield `409` with `schema_conflict`.
+
 ## Auth and superusers
 
 - A server-resolved session identifies an auth collection and a live account record. A session for the reserved system auth collection `__admins` grants superuser authority. Ordinary auth sessions are limited to their own account and session operations in v0.1.

@@ -14,13 +14,16 @@ import { parseNewRecordValues, parseRecordUpdate } from "./record-values";
 
 type BaseRecord = RecordColumns & Record<string, unknown>;
 type RecordWriteFailure = "missing" | "invalid" | "unauthorized" | "conflict";
+type RecordTargetFailure = "record_missing" | "unauthorized" | "conflict";
 type CreateRecordResult =
   { status: "created"; record: BaseRecord } | { status: RecordWriteFailure };
 type UpdateRecordResult =
   | { status: "updated"; record: BaseRecord }
   | { status: RecordWriteFailure | "record_missing" };
+type DeleteRecordResult = "deleted" | "missing" | RecordTargetFailure;
 
 const builtIns = ["id", "created_at", "updated_at"];
+const liveSessionSql = `EXISTS (${liveAdminSessions} AND sessions.id = ?)`;
 
 function returningColumns(fields: readonly FieldDefinition[]): string {
   return [
@@ -125,17 +128,17 @@ export async function updateBaseRecord(
   const projectedValues = changes.map(
     (_, index) => `json_extract(input_json, '$[${index}]')`,
   );
-  const liveSession = `EXISTS (${liveAdminSessions} AND sessions.id = ?)`;
 
   try {
-    const [write, state] = await db.batch([
+    const result = await writeBaseRecordById<BaseRecord>(
+      db,
       db
         .prepare(`
           UPDATE "${collection.name}"
           SET updated_at = ?, (${columns}) = (
             SELECT ${projectedValues.join(", ")} FROM (SELECT ? AS input_json)
           )
-          WHERE id = ? AND ${currentSchemaRevisionSql} = ? AND ${liveSession}
+          WHERE id = ? AND ${currentSchemaRevisionSql} = ? AND ${liveSessionSql}
           RETURNING ${returningColumns(collection.fields)}
         `)
         .bind(
@@ -145,31 +148,65 @@ export async function updateBaseRecord(
           revision,
           sessionId,
         ),
-      db
-        .prepare(
-          `SELECT ${currentSchemaRevisionSql} AS revision, ${liveSession} AS authorized`,
-        )
-        .bind(sessionId),
-    ]);
-    const [row] = write.results as BaseRecord[];
-    if (row)
-      return {
-        status: "updated",
-        record: projectCollectionRecord(collection.fields, row),
-      };
-
-    // Check the same database state to distinguish a missing row from a rejected write.
-    const [current] = state.results as {
-      revision: string;
-      authorized: number;
-    }[];
-    if (!current) throw new Error("Record write state is unavailable");
-    if (!current.authorized) return { status: "unauthorized" };
+      revision,
+      sessionId,
+    );
+    if (typeof result === "string") return { status: result };
     return {
-      status: current.revision === revision ? "record_missing" : "conflict",
+      status: "updated",
+      record: projectCollectionRecord(collection.fields, result),
     };
   } catch (error) {
     if (isUniqueConflict(error)) return { status: "conflict" };
     throw error;
   }
+}
+
+export async function deleteBaseRecord(
+  db: CollectionSchemaDatabase,
+  collectionName: string,
+  id: string,
+  sessionId: string,
+): Promise<DeleteRecordResult> {
+  const applied = await readBaseRecordCollection(db, collectionName);
+  if (!applied) return "missing";
+
+  const { collection, revision } = applied;
+  const result = await writeBaseRecordById<{ id: string }>(
+    db,
+    db
+      .prepare(`
+        DELETE FROM "${collection.name}"
+        WHERE id = ? AND ${currentSchemaRevisionSql} = ? AND ${liveSessionSql}
+        RETURNING id
+      `)
+      .bind(id, revision, sessionId),
+    revision,
+    sessionId,
+  );
+  return typeof result === "string" ? result : "deleted";
+}
+
+async function writeBaseRecordById<Row extends { id: string }>(
+  db: CollectionSchemaDatabase,
+  statement: ReturnType<CollectionSchemaDatabase["prepare"]>,
+  revision: string,
+  sessionId: string,
+): Promise<Row | RecordTargetFailure> {
+  // Check the same database state to distinguish a missing row from a rejected write.
+  const [write, state] = await db.batch([
+    statement,
+    db
+      .prepare(
+        `SELECT ${currentSchemaRevisionSql} AS revision, ${liveSessionSql} AS authorized`,
+      )
+      .bind(sessionId),
+  ]);
+  const [row] = write.results as Row[];
+  if (row) return row;
+
+  const [current] = state.results as { revision: string; authorized: number }[];
+  if (!current) throw new Error("Record write state is unavailable");
+  if (!current.authorized) return "unauthorized";
+  return current.revision === revision ? "record_missing" : "conflict";
 }

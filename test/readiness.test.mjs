@@ -741,6 +741,44 @@ test("an admin can create a base record using its applied field definitions", as
       const current = await list("notes", token, `/${record.id}`);
       assert.deepEqual(await current.json(), changedRecord);
     });
+
+    await t.test("an admin can delete one base record by ID", async () => {
+      const created = await create({ title: "Disposable note", done: false });
+      assert.equal(created.status, 201);
+      const { id } = await created.json();
+      const remove = (collection, recordId, bearer = token) =>
+        worker.fetch(
+          new URL(`/api/collections/${collection}/records/${recordId}`, origin),
+          { method: "DELETE", headers: { Authorization: `Bearer ${bearer}` } },
+        );
+
+      const results = await Promise.all([
+        remove("notes", id),
+        remove("notes", id),
+      ]);
+      assert.deepEqual(results.map(({ status }) => status).sort(), [204, 404]);
+      const deleted = results.find(({ status }) => status === 204);
+      assert.equal(deleted.headers.get("Cache-Control"), "no-store");
+      assert.equal(await deleted.text(), "");
+      const repeated = results.find(({ status }) => status === 404);
+      assert.deepEqual(await repeated.json(), { error: "record_not_found" });
+      assert.equal((await list("notes", token, `/${id}`)).status, 404);
+
+      const denied = await remove("notes", record.id, secret);
+      assert.equal(denied.status, 401);
+      assert.equal(denied.headers.get("WWW-Authenticate"), "Bearer");
+      const adminId = adminPage.items[0].id;
+      const unsupported = await remove("__admins", adminId);
+      assert.equal(unsupported.status, 404);
+      assert.deepEqual(await unsupported.json(), {
+        error: "collection_not_found",
+      });
+      assert.equal((await list("__admins", token, `/${adminId}`)).status, 200);
+
+      const remaining = await (await list("notes")).json();
+      assert.equal(remaining.totalItems, 2);
+      assert.ok(remaining.items.some((item) => item.id === record.id));
+    });
   } finally {
     await worker.dispose();
   }
