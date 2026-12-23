@@ -65,7 +65,11 @@ test("collection record creation requires first-admin setup or a live admin sess
           "Content-Type": "application/json",
           ...(token ? { Authorization: `Bearer ${token}` } : {}),
         },
-        body: JSON.stringify({ email, password: submittedPassword }),
+        body: JSON.stringify({
+          email,
+          password: submittedPassword,
+          ...(path.endsWith("/records") ? { name: "Example Admin" } : {}),
+        }),
       });
     const create = (email, token) => post(`${admins}/records`, email, token);
 
@@ -180,10 +184,12 @@ test("admin me returns the session's public record and respects logout", async (
       },
       body: body ? JSON.stringify(body) : undefined,
     });
-  assert.equal(
-    (await post("records", secret, { ...credentials, name: "   " })).status,
-    400,
-  );
+  for (const fields of [{}, { name: null }, { name: "   " }]) {
+    assert.equal(
+      (await post("records", secret, { ...credentials, ...fields })).status,
+      400,
+    );
+  }
   assert.equal(
     (await post("records", secret, { ...credentials, name: "  First Admin  " }))
       .status,
@@ -228,6 +234,12 @@ test("admin me returns the session's public record and respects logout", async (
 
   const newAdmin = { email: "second@example.test", password };
   assert.equal((await post("records", first.token, newAdmin)).status, 401);
+  for (const fields of [{}, { name: null }, { name: "   " }]) {
+    assert.equal(
+      (await post("records", second.token, { ...newAdmin, ...fields })).status,
+      400,
+    );
+  }
   assert.equal(
     (await post("records", second.token, { ...newAdmin, name: "Second Admin" }))
       .status,
@@ -302,7 +314,7 @@ test("upgrading an existing bootstrap installs the catalog and session schema", 
   assert.deepEqual(JSON.parse(stdout)[0].results, [
     {
       fields:
-        '[{"name":"email","type":"text","required":true,"unique":true},{"name":"name","type":"text","required":false,"public":true}]',
+        '[{"name":"email","type":"text","required":true,"unique":true},{"name":"name","type":"text","required":true,"public":true}]',
       indexes: "[]",
       admins: 0,
       sessions: 0,

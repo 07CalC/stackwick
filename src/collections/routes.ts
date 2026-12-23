@@ -51,14 +51,13 @@ function parseAdminCredentials(body: unknown): AdminCredentials | null {
 }
 
 function parseAdminCreateInput(body: unknown): AdminCreateInput | null {
-  if (typeof body !== "object" || body === null) return null;
-  const { name, ...loginFields } =
-    "name" in body ? body : { ...body, name: null };
+  if (typeof body !== "object" || body === null || !("name" in body))
+    return null;
+  const { name, ...loginFields } = body;
+  if (typeof name !== "string") return null;
+  const trimmedName = name.trim();
   const credentials = parseAdminCredentials(loginFields);
-  if (!credentials || (name !== null && typeof name !== "string")) return null;
-
-  const trimmedName = name?.trim() ?? null;
-  if (trimmedName === "") return null;
+  if (!credentials || !trimmedName) return null;
   return { ...credentials, name: trimmedName };
 }
 

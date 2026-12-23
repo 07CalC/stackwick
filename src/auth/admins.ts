@@ -7,7 +7,7 @@ export interface AdminCredentials {
 }
 
 export interface AdminCreateInput extends AdminCredentials {
-  name: string | null;
+  name: string;
 }
 
 export interface AdminDatabase {
