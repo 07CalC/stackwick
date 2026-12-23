@@ -24,6 +24,14 @@ bun run dev
 
 `GET http://localhost:8787/api/health` returns `200` with `{"status":"ok"}` whenever the Worker can serve requests. `GET http://localhost:8787/ready` returns `200` with `{"ready":true}` after the bootstrap migrations and `503` with `{"ready":false}` if the required schema is missing or D1 is unavailable. Run `bun run db:migrate:local` again to upgrade an existing local database. Run `bun run test` for the local Worker tests or `bun run check` for formatting, lint, strict TypeScript, tests, and the dry-run Worker build.
 
+## Operator dashboard
+
+Open [the local dashboard](http://localhost:8787/_/) after starting the Worker. A deployed instance serves the dashboard at `/_/` on its own origin. Use **Set up the first admin** after configuring the setup secret, or sign in with an existing admin account. The browser holds the bearer session in memory, so a full reload requires sign-in again.
+
+The dashboard supports browsing and creating records, creating base and auth collections, editing base collection fields and indexes, and importing and exporting schema snapshots. Existing auth schemas can be inspected in the dashboard. System schemas are read-only.
+
+The React and TypeScript SPA lives in `dashboard/`. Vite builds its browser assets, and Wrangler packages them with the existing Worker. `bun run dev` performs the initial build. For dashboard edits during local development, run `bun run build:dashboard --watch` in another terminal.
+
 ## Cloudflare deployment
 
 [![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/stackwick/stackwick)

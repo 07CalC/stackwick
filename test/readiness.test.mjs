@@ -46,6 +46,37 @@ test("liveness succeeds before D1 bootstrap", async (t) => {
   assert.equal(readiness.status, 503);
 });
 
+test("the Worker serves the dashboard SPA and its same-origin assets at /_/", async (t) => {
+  const worker = await startLocalWorker();
+  t.after(() => worker.dispose());
+  const origin = await worker.url;
+  const redirect = await worker.fetch(new URL("/_", origin), {
+    redirect: "manual",
+  });
+  assert.equal(redirect.status, 308);
+  assert.equal(redirect.headers.get("Location"), "/_/");
+
+  const dashboard = await worker.fetch(new URL("/_/", origin));
+  assert.equal(dashboard.status, 200);
+  assert.match(dashboard.headers.get("Content-Type"), /^text\/html/);
+  assert.match(
+    dashboard.headers.get("Content-Security-Policy"),
+    /connect-src 'self'/,
+  );
+  const html = await dashboard.text();
+  assert.match(html, /<title>Stackwick Dashboard<\/title>/);
+  for (const [asset, type] of [
+    ["dashboard.js", "text/javascript"],
+    ["dashboard.css", "text/css"],
+  ]) {
+    assert.ok(html.includes(`"/_/${asset}"`));
+    const response = await worker.fetch(new URL(`/_/${asset}`, origin));
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get("Content-Type")?.split(";")[0], type);
+    assert.ok((await response.text()).length > 0);
+  }
+});
+
 test("collection record creation requires first-admin setup or a live admin session", async (t) => {
   const persist = await mkdtemp(join(tmpdir(), "stackwick-setup-"));
   t.after(() => rm(persist, { recursive: true, force: true }));

@@ -3,6 +3,7 @@ import {
   type CollectionBindings,
   collectionRoutes,
 } from "./collections/routes";
+import { dashboardRoutes } from "./dashboard";
 import { bootstrapIsReady } from "./readiness/bootstrap";
 
 const app = new Hono<{ Bindings: CollectionBindings }>();
@@ -19,5 +20,6 @@ app.get("/ready", async (context) => {
 });
 
 app.route("/api/collections", collectionRoutes);
+app.route("/", dashboardRoutes);
 
 export default app;
