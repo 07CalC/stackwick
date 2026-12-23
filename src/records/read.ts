@@ -1,12 +1,9 @@
 import type { CompiledRecordRule } from "../authorization/record-rules";
+import type { WritableRecordCollection } from "../collections/catalog";
 import type { CollectionSchemaDatabase } from "../schema/apply-collection";
 import { currentSchemaRevisionSql } from "../schema/revision";
-import type { WritableRecordCollection } from "./catalog";
-import type { RecordPage } from "./record-pagination";
-import {
-  projectCollectionRecord,
-  type RecordColumns,
-} from "./record-projection";
+import type { RecordPage } from "./pagination";
+import { projectCollectionRecord, type RecordColumns } from "./projection";
 
 type ProjectedRecord = RecordColumns & Record<string, unknown>;
 

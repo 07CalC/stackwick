@@ -3,17 +3,14 @@ import type { WritableRecordCollection } from "../collections/catalog";
 import {
   projectCollectionRecord,
   type RecordColumns,
-} from "../collections/record-projection";
-import {
-  parseNewRecordValues,
-  parseRecordChanges,
-} from "../collections/record-values";
+} from "../records/projection";
+import { parseNewRecordValues, parseRecordChanges } from "../records/values";
 import {
   type CreateRecordResult,
   insertCollectionRecord,
   type UpdateRecordResult,
   writeRecordUpdate,
-} from "../collections/write-records";
+} from "../records/write";
 import type { CollectionSchemaDatabase } from "../schema/apply-collection";
 import { visibleAuthFields } from "../schema/collection-definition";
 import { currentSchemaRevisionSql } from "../schema/revision";

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { parseNewRecordValues } from "../src/collections/record-values.ts";
+import { parseNewRecordValues } from "../src/records/values.ts";
 
 test("record creation validates scalar values and normalizes nullable fields", () => {
   const fields = [

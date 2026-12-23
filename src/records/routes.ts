@@ -4,7 +4,7 @@ import {
   readBearerToken,
   resolveRequestSession,
 } from "../auth/request-session";
-import type { CollectionBindings } from "./bindings";
+import type { CollectionBindings } from "../collections/bindings";
 import {
   type CollectionRequestContext,
   createCollectionRecord,
@@ -14,8 +14,8 @@ import {
   type RecordApiResult,
   updateCollectionRecord,
   viewCollectionRecord,
-} from "./record-api";
-import { parseRecordPage } from "./record-pagination";
+} from "./api";
+import { parseRecordPage } from "./pagination";
 
 interface RecordRouteEnvironment {
   Bindings: CollectionBindings;

@@ -5,7 +5,8 @@ Modular monolith. One deployable Worker, feature-first TypeScript modules, thin 
 | Module | Owns | Does not own |
 | --- | --- | --- |
 | `src/worker.ts` | Wiring, bindings, route mounting | Domain logic, migration execution on startup |
-| `src/collections/` | Catalog reads, record validation and operations | Admin credentials, publishing schema mutations |
+| `src/collections/` | Collection catalog reads and collection HTTP routes | Admin credentials, record operations, publishing schema mutations |
+| `src/records/` | Record routes, validation, projection, pagination, reads and writes, authorization handoff | Admin credentials, schema publishing |
 | `src/auth/` | Auth identities, password verification, session issuance and revocation | Collection record permissions |
 | `src/authorization/` | Operation policy and compiled SQL rule predicates | HTTP details, record payload parsing |
 | `src/schema/` | JSON schema snapshots, validation, SQL compilation, revision checks and atomic apply | Dashboard state or cloud credentials |

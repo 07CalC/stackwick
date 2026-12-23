@@ -9,15 +9,15 @@ import {
   compileRecordOperationRule,
   type RecordOperation,
 } from "../authorization/record-rules";
+import { readWritableRecordCollection } from "../collections/catalog";
 import type { CollectionSchemaDatabase } from "../schema/apply-collection";
-import { readWritableRecordCollection } from "./catalog";
+import type { RecordPage } from "./pagination";
+import type { RecordColumns } from "./projection";
 import {
   type RecordList,
   viewCollectionRecord as readCollectionRecord,
   listCollectionRecords as readCollectionRecords,
-} from "./read-records";
-import type { RecordPage } from "./record-pagination";
-import type { RecordColumns } from "./record-projection";
+} from "./read";
 import {
   type CreateRecordResult,
   createBaseRecord,
@@ -25,7 +25,7 @@ import {
   deleteCollectionRecord as deleteRecord,
   type UpdateRecordResult,
   updateBaseRecord,
-} from "./write-records";
+} from "./write";
 
 export interface CollectionRequestContext {
   db: CollectionSchemaDatabase;

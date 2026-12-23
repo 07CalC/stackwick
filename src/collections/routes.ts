@@ -8,6 +8,7 @@ import {
   loginCollectionAccount,
   logoutCollectionSession,
 } from "../auth/sessions";
+import { recordRoutes } from "../records/routes";
 import {
   applyCollection,
   importCollectionSnapshot,
@@ -23,7 +24,6 @@ import {
 } from "../schema/snapshot";
 import type { CollectionBindings } from "./bindings";
 import { readCollectionCatalog } from "./catalog";
-import { recordRoutes } from "./record-routes";
 
 const collectionRoutes = new Hono<{ Bindings: CollectionBindings }>();
 

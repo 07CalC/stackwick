@@ -1,18 +1,15 @@
 import type { CompiledRecordRule } from "../authorization/record-rules";
+import type { WritableRecordCollection } from "../collections/catalog";
 import type { CollectionSchemaDatabase } from "../schema/apply-collection";
 import type { FieldDefinition } from "../schema/collection-definition";
 import { currentSchemaRevisionSql } from "../schema/revision";
-import type { WritableRecordCollection } from "./catalog";
-import {
-  projectCollectionRecord,
-  type RecordColumns,
-} from "./record-projection";
+import { projectCollectionRecord, type RecordColumns } from "./projection";
 import {
   parseNewRecordValues,
   parseRecordUpdate,
   type RecordFieldValue,
   type StoredRecordValue,
-} from "./record-values";
+} from "./values";
 
 type BaseRecord = RecordColumns & Record<string, unknown>;
 type RecordWriteFailure = "missing" | "invalid" | "unauthorized" | "conflict";
