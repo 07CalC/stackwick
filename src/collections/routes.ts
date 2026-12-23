@@ -19,6 +19,7 @@ import {
   parseBaseCollectionCreate,
   parseBaseCollectionUpdate,
 } from "../schema/base-collection";
+import { createSchemaSnapshot } from "../schema/snapshot";
 import { readCollectionCatalog } from "./catalog";
 import { projectCollectionRecord } from "./record-projection";
 
@@ -86,7 +87,12 @@ collectionRoutes.get("/:collection?", async (context) => {
 
     const name = context.req.param("collection");
     const catalog = await readCollectionCatalog(context.env.DB, name);
-    if (name === undefined) return context.json(catalog);
+    if (name === undefined) {
+      if (context.req.query("format") === "snapshot") {
+        return context.json(createSchemaSnapshot(catalog.collections));
+      }
+      return context.json(catalog);
+    }
     const [collection] = catalog.collections;
     if (!collection)
       return context.json({ error: "collection_not_found" }, 404);

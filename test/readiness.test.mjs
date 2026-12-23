@@ -577,6 +577,23 @@ test("a schema save adds fields and indexes without changing existing records", 
       ],
     });
     assert.equal((await patch(update)).status, 409);
+    const exportSchema = async (bearer) =>
+      worker.fetch(
+        new URL("/api/collections?format=snapshot", await worker.url),
+        {
+          headers: { Authorization: `Bearer ${bearer}` },
+        },
+      );
+    assert.equal((await exportSchema(secret)).status, 401);
+    const exported = await exportSchema(token);
+    assert.equal(exported.status, 200);
+    assert.equal(exported.headers.get("Cache-Control"), "no-store");
+    const snapshot = await exported.json();
+    assert.deepEqual(snapshot, {
+      version: 1,
+      collections: [result.collection],
+    });
+    assert.deepEqual(await (await exportSchema(token)).json(), snapshot);
   } finally {
     await worker.dispose();
   }

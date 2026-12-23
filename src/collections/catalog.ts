@@ -1,7 +1,7 @@
 import type { CollectionSchemaDatabase } from "../schema/apply-base-collection";
 import { currentSchemaRevisionSql } from "../schema/revision";
 
-interface CatalogCollection {
+export interface CatalogCollection {
   name: string;
   kind: "base" | "auth";
   isSystem: boolean;

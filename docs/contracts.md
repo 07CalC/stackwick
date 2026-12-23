@@ -49,6 +49,10 @@ Both routes require a live admin session. `GET /api/collections` returns `{ revi
 
 Each definition includes `name`, `kind`, `fields`, `indexes`, and the boolean `isSystem`. The catalog includes `__admins` with `isSystem: true` so admin clients can display its schema as read-only.
 
+### Export the current schema
+
+`GET /api/collections?format=snapshot` requires a live admin session and returns JSON with `version: 1` and a `collections` array. Each entry contains `name`, `kind`, `fields`, and `indexes`. Only application collections are included, ordered by name. The snapshot is portable and contains schema definitions only. An instance with only system collections exports an empty array.
+
 ### Create a base collection
 
 `POST /api/collections` requires an admin session and takes:
