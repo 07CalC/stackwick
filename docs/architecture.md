@@ -14,7 +14,9 @@ Modular monolith. One deployable Worker, feature-first TypeScript modules, thin 
 
 ## Collection API
 
-A create-record request reaches one route regardless of client. The HTTP boundary validates input and resolves the session. Collection and operation are checked by authorization. The collection operation validates writable fields and sends bound values to D1. The route maps the result to HTTP. An operator session bypasses operation rules, not protected invariants. Preserve this path when user-editable rules arrive; future row-constrained rules must constrain queries before pagination, not filter response pages.
+Base collections and all auth collections, including `__admins`, use one collection API and the same authorization model. Apply collection-specific access decisions through the target collection's rules and reuse the same routes. Authorization evaluates the resolved principal, the requested operation, and the collection's policy. v0.1 uses fixed rules, including the superuser grant for operator sessions. Protected invariants apply to every caller.
+
+The HTTP boundary validates input, resolves the session, and maps the result to HTTP. Collection operations validate writable fields and send bound values to D1. Future row-constrained rules apply to the database query before pagination.
 
 The shared create-record route dispatches auth account creation to the auth module, which owns password handling. For `__admins`, the write checks for a live admin session, or atomically checks that the collection is empty when the caller presents the Worker setup secret. The applied catalog supplies the same response projection for account records and application records.
 
