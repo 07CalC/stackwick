@@ -1,6 +1,7 @@
-import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
+import { createHash, timingSafeEqual } from "node:crypto";
 import type { AccountCredentials } from "./accounts";
-import { createPasswordVerifier, verifyPassword } from "./password";
+import { createPasswordVerifier } from "./password";
+import { tokenVerifier } from "./sessions";
 
 export interface AdminCreateInput extends AccountCredentials {
   name: string;
@@ -15,43 +16,10 @@ export interface AdminDatabase {
   };
 }
 
-function tokenVerifier(token: string): string {
-  return createHash("sha256").update(token).digest("hex");
-}
-
 export function matchesSetupSecret(token: string, secret: string): boolean {
   const actual = createHash("sha256").update(token).digest();
   const expected = createHash("sha256").update(secret).digest();
   return timingSafeEqual(actual, expected);
-}
-
-export async function loginAdmin(
-  db: AdminDatabase,
-  { email, password }: AccountCredentials,
-): Promise<{ token: string; expiresAt: number } | null> {
-  const account = await db
-    .prepare("SELECT id, password_verifier FROM __admins WHERE email = ?")
-    .bind(email)
-    .first<{ id: string; password_verifier: string }>();
-  if (
-    !(await verifyPassword(password, account?.password_verifier)) ||
-    !account
-  ) {
-    return null;
-  }
-
-  const token = randomBytes(32).toString("base64url");
-  const now = Math.floor(Date.now() / 1000);
-  const expiresAt = now + 3600;
-  await db
-    .prepare(`
-      INSERT INTO __sessions (id, collection_name, record_id, token_verifier, created_at, expires_at)
-      VALUES (?, '__admins', ?, ?, ?, ?)
-      RETURNING id
-    `)
-    .bind(crypto.randomUUID(), account.id, tokenVerifier(token), now, expiresAt)
-    .first<{ id: string }>();
-  return { token, expiresAt };
 }
 
 // Use the same live-account and session predicates at lookup and at the write.

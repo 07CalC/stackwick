@@ -8,12 +8,12 @@ import {
 import {
   type AdminCreateInput,
   createAdmin,
-  loginAdmin,
   logoutAdmin,
   matchesSetupSecret,
   readAdminIdentity,
   resolveAdminSession,
 } from "../auth/admins";
+import { loginCollectionAccount } from "../auth/sessions";
 import {
   applyCollection,
   type CollectionSchemaDatabase,
@@ -452,9 +452,6 @@ collectionRoutes.post(
   bodyLimit({ maxSize: 8192 }),
   async (context) => {
     context.header("Cache-Control", "no-store");
-    if (context.req.param("collection") !== "__admins") {
-      return context.json({ error: "collection_not_found" }, 404);
-    }
     const credentials = parseCredentials(
       await context.req.json().catch(() => null),
     );
@@ -462,7 +459,13 @@ collectionRoutes.post(
       return context.json({ error: "invalid_credentials" }, 400);
 
     try {
-      const session = await loginAdmin(context.env.DB, credentials);
+      const session = await loginCollectionAccount(
+        context.env.DB,
+        context.req.param("collection"),
+        credentials,
+      );
+      if (session === "collection_not_found")
+        return context.json({ error: "collection_not_found" }, 404);
       if (!session) return context.json({ error: "invalid_credentials" }, 401);
       return context.json(session);
     } catch {

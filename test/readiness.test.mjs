@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { randomBytes, scryptSync } from "node:crypto";
+import { createHash, randomBytes, scryptSync } from "node:crypto";
 import { copyFile, mkdir, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -821,6 +821,7 @@ test("an admin can provision accounts in ordinary auth collections", async (t) =
   const secret = randomBytes(32).toString("base64url");
   const password = ` ${randomBytes(24).toString("base64url")} `;
   const credentials = { email: "provisioner@example.test", password };
+  const expectedSessions = [];
   const worker = await startLocalWorker(persist, {
     STACKWICK_SETUP_SECRET: { type: "secret_text", value: secret },
   });
@@ -893,9 +894,15 @@ test("an admin can provision accounts in ordinary auth collections", async (t) =
       ).status,
       409,
     );
-    const partner = await post("/partners/records", input, token);
-    assert.equal(partner.status, 201);
-    assert.notEqual((await partner.json()).id, member.id);
+    const partnerPassword = randomBytes(24).toString("base64url");
+    const partnerResponse = await post(
+      "/partners/records",
+      { ...input, password: partnerPassword },
+      token,
+    );
+    assert.equal(partnerResponse.status, 201);
+    const partner = await partnerResponse.json();
+    assert.notEqual(partner.id, member.id);
 
     assert.equal((await post("/members/records", input, secret)).status, 401);
     for (const invalid of [
@@ -908,6 +915,73 @@ test("an admin can provision accounts in ordinary auth collections", async (t) =
         400,
       );
     }
+
+    await t.test(
+      "ordinary login issues a session scoped to the account collection",
+      async () => {
+        const signIn = (collection, submittedPassword, email = input.email) =>
+          post(`/${collection}/auth/login`, {
+            email,
+            password: submittedPassword,
+          });
+        for (const [name, record, accountPassword] of [
+          ["members", member, password],
+          ["partners", partner, partnerPassword],
+        ]) {
+          const response = await signIn(name, accountPassword);
+          assert.equal(response.status, 200);
+          assert.equal(response.headers.get("Cache-Control"), "no-store");
+          const session = await response.json();
+          assert.deepEqual(Object.keys(session).sort(), ["expiresAt", "token"]);
+          assert.equal(typeof session.token, "string");
+          assert.equal(session.token.length, 43);
+          assert.ok(Number.isSafeInteger(session.expiresAt));
+          expectedSessions.push({
+            collection_name: name,
+            record_id: record.id,
+            expires_at: session.expiresAt,
+            lifetime: 3600,
+            token_verifier: createHash("sha256")
+              .update(session.token)
+              .digest("hex"),
+          });
+
+          for (const pathname of [
+            "",
+            `/${name}/records`,
+            "/__admins/auth/me",
+          ]) {
+            const denied = await worker.fetch(
+              new URL(`/api/collections${pathname}`, origin),
+              {
+                headers: { Authorization: `Bearer ${session.token}` },
+              },
+            );
+            assert.equal(denied.status, 401);
+          }
+          assert.equal(
+            (await post(`/${name}/records`, input, session.token)).status,
+            401,
+          );
+        }
+        const rejected = await signIn("partners", password);
+        assert.equal(rejected.status, 401);
+        assert.deepEqual(await rejected.json(), {
+          error: "invalid_credentials",
+        });
+        const unknown = await signIn(
+          "members",
+          password,
+          "unknown@example.test",
+        );
+        assert.equal(unknown.status, 401);
+        assert.deepEqual(await unknown.json(), {
+          error: "invalid_credentials",
+        });
+        assert.equal((await signIn("missing", password)).status, 404);
+        assert.equal((await signIn("members", "short")).status, 400);
+      },
+    );
   } finally {
     await worker.dispose();
   }
@@ -921,14 +995,26 @@ test("an admin can provision accounts in ordinary auth collections", async (t) =
     persist,
     "--json",
     "--command",
-    "SELECT email, password_verifier, internal_note FROM members",
+    `SELECT email, password_verifier, internal_note FROM members;
+     SELECT collection_name, record_id, expires_at, expires_at - created_at AS lifetime, token_verifier
+     FROM __sessions WHERE collection_name IN ('members', 'partners') ORDER BY collection_name`,
   ]);
-  const [{ results }] = JSON.parse(stdout);
+  const [{ results }, { results: sessions }] = JSON.parse(stdout);
   assert.equal(results.length, 1);
   const [stored] = results;
   assert.equal(stored.email, "member@example.test");
   assert.equal(stored.internal_note, "Internal");
   assert.ok(await verifyPassword(password, stored.password_verifier));
+  assert.equal(sessions.length, expectedSessions.length);
+  for (const [
+    index,
+    { token_verifier: verifier, ...session },
+  ] of sessions.entries()) {
+    const { token_verifier: expectedVerifier, ...expected } =
+      expectedSessions[index];
+    assert.deepEqual(session, expected);
+    assert.ok(verifier === expectedVerifier);
+  }
 });
 
 test("a schema save adds fields and indexes without changing existing records", async (t) => {
