@@ -4,7 +4,7 @@ import {
   readCollectionCatalog,
 } from "../collections/catalog";
 import type { CollectionSchemaDatabase } from "../schema/apply-collection";
-import { isSchemaName } from "../schema/collection-definition";
+import { isCatalogTableName } from "../schema/collection-definition";
 import type { AccountCredentials } from "./accounts";
 import { verifyPassword } from "./password";
 
@@ -37,11 +37,8 @@ export async function readAuthCollection(
   if (catalog?.kind !== "auth") return null;
 
   const { name: table, fields, isSystem } = catalog;
-  // Bootstrap owns the system namespace. Application names use the schema validator.
-  const validName = isSystem
-    ? /^__[a-z][a-z0-9_]*$/.test(table)
-    : isSchemaName(table);
-  if (!validName) throw new Error("Invalid auth collection name");
+  if (!isCatalogTableName(table, isSystem))
+    throw new Error("Invalid auth collection name");
   return { name: table, fields, isSystem, revision };
 }
 

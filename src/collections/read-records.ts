@@ -1,5 +1,10 @@
 import type { CollectionSchemaDatabase } from "../schema/apply-collection";
-import { parseCollectionDefinition } from "../schema/collection-definition";
+import {
+  type FieldDefinition,
+  isCatalogTableName,
+  parseCollectionDefinition,
+  visibleAuthFields,
+} from "../schema/collection-definition";
 import { currentSchemaRevisionSql } from "../schema/revision";
 import { type CatalogCollection, readCollectionCatalog } from "./catalog";
 import type { RecordPage } from "./record-pagination";
@@ -21,33 +26,26 @@ interface RecordList {
 function recordSelection(catalog: CatalogCollection | undefined) {
   if (!catalog) return null;
 
-  let table: string;
-  let publicFields: string[];
-  if (
-    catalog.name === "__admins" &&
-    catalog.isSystem &&
-    catalog.kind === "auth"
-  ) {
-    table = "__admins";
-    // Select only known account fields even if the system catalog is misconfigured.
-    publicFields = ["name", "email"].filter((name) =>
-      catalog.fields.some(
-        (field) => field.name === name && field.hidden === false,
-      ),
-    );
-  } else if (catalog.kind === "base" && !catalog.isSystem) {
+  const { name: table, isSystem, kind } = catalog;
+  let fields: FieldDefinition[];
+  if (kind === "auth") {
+    if (!isCatalogTableName(table, isSystem))
+      throw new Error("Invalid auth collection name");
+    fields = visibleAuthFields(catalog.fields);
+  } else {
+    if (isSystem) return null;
     const { isSystem: _isSystem, ...definition } = catalog;
     const collection = parseCollectionDefinition(definition);
     if (!collection) throw new Error("Invalid applied collection");
-    table = collection.name;
-    publicFields = collection.fields
-      .filter((field) => !field.hidden)
-      .map((field) => field.name);
-  } else {
-    return null;
+    fields = collection.fields.filter((field) => !field.hidden);
   }
 
-  const columns = ["id", "created_at", "updated_at", ...publicFields]
+  const columns = [
+    "id",
+    "created_at",
+    "updated_at",
+    ...fields.map(({ name }) => name),
+  ]
     .map((column) => `"${column}"`)
     .join(", ");
   return { table, columns, fields: catalog.fields };

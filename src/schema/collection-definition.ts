@@ -72,13 +72,18 @@ export function parseSchemaApplyIdentity({
   return { id, parentRevision };
 }
 
-export function isSchemaName(value: unknown): value is string {
+function isSchemaName(value: unknown): value is string {
   return (
     typeof value === "string" &&
     /^[a-z][a-z0-9_]*$/.test(value) &&
     !value.startsWith("sqlite_") &&
     value !== "d1_migrations"
   );
+}
+
+export function isCatalogTableName(name: string, isSystem: boolean): boolean {
+  // Bootstrap owns the system namespace.
+  return isSystem ? /^__[a-z][a-z0-9_]*$/.test(name) : isSchemaName(name);
 }
 
 function parseField(input: unknown): FieldDefinition | null {

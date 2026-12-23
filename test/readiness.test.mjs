@@ -989,6 +989,46 @@ test("an admin can provision accounts in ordinary auth collections", async (t) =
     );
 
     await t.test(
+      "an admin can list and view projected auth records",
+      async () => {
+        const get = (path, bearer = token) =>
+          worker.fetch(
+            new URL(`/api/collections/members/records${path}`, origin),
+            { headers: { Authorization: `Bearer ${bearer}` } },
+          );
+        const page = await get("?perPage=1");
+        assert.equal(page.status, 200);
+        assert.deepEqual(await page.json(), {
+          page: 1,
+          perPage: 1,
+          totalItems: 1,
+          totalPages: 1,
+          items: [member],
+        });
+        const next = await get("?page=2&perPage=1");
+        assert.equal(next.status, 200);
+        assert.deepEqual(await next.json(), {
+          page: 2,
+          perPage: 1,
+          totalItems: 1,
+          totalPages: 1,
+          items: [],
+        });
+        const account = await get(`/${member.id}`);
+        assert.equal(account.status, 200);
+        assert.deepEqual(await account.json(), member);
+        const missing = await get(`/${partner.id}`);
+        assert.equal(missing.status, 404);
+        assert.deepEqual(await missing.json(), { error: "record_not_found" });
+        assert.equal((await get("", accountTokens.get("members"))).status, 401);
+        assert.equal(
+          (await get(`/${member.id}`, accountTokens.get("members"))).status,
+          401,
+        );
+      },
+    );
+
+    await t.test(
       "ordinary accounts can read their own projected record",
       async () => {
         const me = (name, bearer) =>
