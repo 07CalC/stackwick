@@ -9,6 +9,10 @@ interface IssuedSession {
   expiresAt: number;
 }
 
+export const sessionTokenPattern = /^[\w-]{43}$/;
+export const liveSessionConditionsSql = `sessions.revoked_at IS NULL
+    AND sessions.expires_at > unixepoch()`;
+
 export function tokenVerifier(token: string): string {
   return createHash("sha256").update(token).digest("hex");
 }

@@ -4,13 +4,13 @@ import {
   type AccountCreateInput,
   type AccountCredentials,
   createAuthAccount,
+  readCollectionIdentity,
 } from "../auth/accounts";
 import {
   type AdminCreateInput,
   createAdmin,
   logoutAdmin,
   matchesSetupSecret,
-  readAdminIdentity,
   resolveAdminSession,
 } from "../auth/admins";
 import { loginCollectionAccount } from "../auth/sessions";
@@ -476,19 +476,18 @@ collectionRoutes.post(
 
 collectionRoutes.get("/:collection/auth/me", async (context) => {
   context.header("Cache-Control", "no-store");
-  if (context.req.param("collection") !== "__admins") {
-    return context.json({ error: "collection_not_found" }, 404);
-  }
-
   const token = readBearerToken(context.req.header("Authorization"));
   try {
-    const identity = token
-      ? await readAdminIdentity(context.env.DB, token)
-      : null;
-    if (identity) {
-      const { fields, ...record } = identity;
-      return context.json(projectCollectionRecord(JSON.parse(fields), record));
-    }
+    const identity = await readCollectionIdentity(
+      context.env.DB,
+      context.req.param("collection"),
+      token,
+    );
+    if (identity === "collection_not_found")
+      return context.json({ error: identity }, 404);
+    if (identity === "schema_conflict")
+      return context.json({ error: identity }, 409);
+    if (identity) return context.json(identity);
     context.header("WWW-Authenticate", "Bearer");
     return context.json({ error: "unauthorized" }, 401);
   } catch {

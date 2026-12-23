@@ -1,7 +1,11 @@
 import { createHash, timingSafeEqual } from "node:crypto";
 import type { AccountCredentials } from "./accounts";
 import { createPasswordVerifier } from "./password";
-import { tokenVerifier } from "./sessions";
+import {
+  liveSessionConditionsSql,
+  sessionTokenPattern,
+  tokenVerifier,
+} from "./sessions";
 
 export interface AdminCreateInput extends AccountCredentials {
   name: string;
@@ -27,12 +31,10 @@ const liveAdminSessionRows = `
   FROM __sessions AS sessions
   JOIN __admins AS admins ON admins.id = sessions.record_id
   JOIN __collections AS collection ON collection.name = sessions.collection_name
-  WHERE sessions.collection_name = '__admins' AND sessions.revoked_at IS NULL
-    AND sessions.expires_at > unixepoch()
+  WHERE sessions.collection_name = '__admins' AND ${liveSessionConditionsSql}
     AND collection.kind = 'auth' AND collection.is_system = 1
 `;
 export const liveAdminSessions = `SELECT sessions.id ${liveAdminSessionRows}`;
-const sessionTokenPattern = /^[\w-]{43}$/;
 
 interface AdminIdentity {
   id: string;

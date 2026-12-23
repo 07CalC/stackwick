@@ -916,6 +916,7 @@ test("an admin can provision accounts in ordinary auth collections", async (t) =
       );
     }
 
+    const accountTokens = new Map();
     await t.test(
       "ordinary login issues a session scoped to the account collection",
       async () => {
@@ -936,6 +937,7 @@ test("an admin can provision accounts in ordinary auth collections", async (t) =
           assert.equal(typeof session.token, "string");
           assert.equal(session.token.length, 43);
           assert.ok(Number.isSafeInteger(session.expiresAt));
+          accountTokens.set(name, session.token);
           expectedSessions.push({
             collection_name: name,
             record_id: record.id,
@@ -980,6 +982,40 @@ test("an admin can provision accounts in ordinary auth collections", async (t) =
         });
         assert.equal((await signIn("missing", password)).status, 404);
         assert.equal((await signIn("members", "short")).status, 400);
+      },
+    );
+
+    await t.test(
+      "ordinary accounts can read their own projected record",
+      async () => {
+        const me = (name, bearer) =>
+          worker.fetch(new URL(`/api/collections/${name}/auth/me`, origin), {
+            headers: bearer ? { Authorization: `Bearer ${bearer}` } : {},
+          });
+        for (const [name, record] of [
+          ["members", member],
+          ["partners", partner],
+        ]) {
+          const response = await me(name, accountTokens.get(name));
+          assert.equal(response.status, 200);
+          assert.equal(response.headers.get("Cache-Control"), "no-store");
+          assert.deepEqual(await response.json(), record);
+        }
+        for (const bearer of [
+          undefined,
+          token,
+          secret,
+          accountTokens.get("partners"),
+        ]) {
+          const denied = await me("members", bearer);
+          assert.equal(denied.status, 401);
+          assert.equal(denied.headers.get("WWW-Authenticate"), "Bearer");
+        }
+        const missing = await me("missing", accountTokens.get("members"));
+        assert.equal(missing.status, 404);
+        assert.deepEqual(await missing.json(), {
+          error: "collection_not_found",
+        });
       },
     );
   } finally {
