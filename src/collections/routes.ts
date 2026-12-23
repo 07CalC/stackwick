@@ -24,6 +24,7 @@ import {
   createSchemaSnapshot,
   parseBaseCollectionSnapshotImport,
 } from "../schema/snapshot";
+import { createBaseRecord } from "./base-records";
 import { readCollectionCatalog } from "./catalog";
 import { projectCollectionRecord } from "./record-projection";
 
@@ -239,14 +240,32 @@ collectionRoutes.post(
         !!token &&
         !!secret &&
         matchesSetupSecret(token, secret);
+      if (session && collection !== "__admins") {
+        const result = await createBaseRecord(
+          db,
+          collection,
+          await context.req.json().catch(() => null),
+          session.id,
+        );
+        switch (result.status) {
+          case "created":
+            return context.json(result.record, 201);
+          case "missing":
+            return context.json({ error: "collection_not_found" }, 404);
+          case "invalid":
+            return context.json({ error: "invalid_record" }, 400);
+          case "conflict":
+            return context.json({ error: "create_conflict" }, 409);
+          case "unauthorized":
+            context.header("WWW-Authenticate", "Bearer");
+            return context.json({ error: "unauthorized" }, 401);
+        }
+      }
       if (!session && !isSetup) {
         context.header("WWW-Authenticate", "Bearer");
         return context.json({ error: "unauthorized" }, 401);
       }
 
-      if (collection !== "__admins") {
-        return context.json({ error: "collection_not_found" }, 404);
-      }
       const input = parseAdminCreateInput(
         await context.req.json().catch(() => null),
       );
@@ -258,7 +277,11 @@ collectionRoutes.post(
         session ? { sessionId: session.id } : { setup: true },
       );
       if (!created) return context.json({ error: "create_conflict" }, 409);
-      return context.json({ created: true }, 201);
+      const { fields, ...record } = created;
+      return context.json(
+        projectCollectionRecord(JSON.parse(fields), record),
+        201,
+      );
     } catch {
       return context.json({ error: "create_unavailable" }, 503);
     }
@@ -302,7 +325,7 @@ collectionRoutes.get("/:collection/auth/me", async (context) => {
       : null;
     if (identity) {
       const { fields, ...record } = identity;
-      return context.json(projectCollectionRecord(fields, record));
+      return context.json(projectCollectionRecord(JSON.parse(fields), record));
     }
     context.header("WWW-Authenticate", "Bearer");
     return context.json({ error: "unauthorized" }, 401);

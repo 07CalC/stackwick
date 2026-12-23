@@ -96,7 +96,16 @@ test("collection record creation requires first-admin setup or a live admin sess
       [201, 409],
     );
     const created = responses.find((response) => response.status === 201);
-    assert.deepEqual(await created.json(), { created: true });
+    const firstAdmin = await created.json();
+    assert.deepEqual(Object.keys(firstAdmin).sort(), [
+      "created_at",
+      "id",
+      "name",
+      "updated_at",
+    ]);
+    assert.equal(firstAdmin.name, "Example Admin");
+    assert.match(firstAdmin.id, /^[a-f0-9-]{36}$/);
+    assert.equal(firstAdmin.created_at, firstAdmin.updated_at);
 
     assert.equal((await create("retry@example.test", secret)).status, 409);
     assert.equal(
@@ -120,7 +129,16 @@ test("collection record creation requires first-admin setup or a live admin sess
     assert.ok(expiresAt > Math.floor(Date.now() / 1000));
     const second = await create("added@example.test", token);
     assert.equal(second.status, 201);
-    assert.deepEqual(await second.json(), { created: true });
+    const secondAdmin = await second.json();
+    assert.deepEqual(Object.keys(secondAdmin).sort(), [
+      "created_at",
+      "id",
+      "name",
+      "updated_at",
+    ]);
+    assert.equal(secondAdmin.name, "Example Admin");
+    assert.match(secondAdmin.id, /^[a-f0-9-]{36}$/);
+    assert.notEqual(secondAdmin.id, firstAdmin.id);
   } finally {
     await worker.dispose();
   }
@@ -437,6 +455,135 @@ test("an admin can create a collection with one atomic schema save", async (t) =
       competing_catalog: competingRevision,
       partial_tables: 0,
       partial_catalog: 0,
+    },
+  ]);
+});
+
+test("an admin can create a base record using its applied field definitions", async (t) => {
+  const persist = await mkdtemp(join(tmpdir(), "stackwick-record-create-"));
+  t.after(() => rm(persist, { recursive: true, force: true }));
+  await applyLocalMigrations(persist);
+
+  const secret = randomBytes(32).toString("base64url");
+  const credentials = {
+    email: "records@example.test",
+    password: randomBytes(24).toString("base64url"),
+  };
+  const worker = await startLocalWorker(persist, {
+    STACKWICK_SETUP_SECRET: { type: "secret_text", value: secret },
+  });
+  try {
+    const origin = await worker.url;
+    const post = (path, body, bearer) =>
+      worker.fetch(new URL(path, origin), {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          ...(bearer ? { Authorization: `Bearer ${bearer}` } : {}),
+        },
+        body: JSON.stringify(body),
+      });
+    assert.equal(
+      (
+        await post(
+          "/api/collections/__admins/records",
+          {
+            ...credentials,
+            name: "Records Admin",
+          },
+          secret,
+        )
+      ).status,
+      201,
+    );
+    const login = await post(
+      "/api/collections/__admins/auth/login",
+      credentials,
+    );
+    assert.equal(login.status, 200);
+    const { token } = await login.json();
+    assert.equal(
+      (
+        await post(
+          "/api/collections",
+          {
+            id: "create-notes",
+            parentRevision: "root",
+            name: "notes",
+            kind: "base",
+            fields: [
+              { name: "title", type: "text", required: true, public: true },
+              { name: "done", type: "boolean", required: true, public: true },
+              { name: "rank", type: "integer", public: true },
+              { name: "rating", type: "real", public: true },
+              { name: "private_note", type: "text" },
+            ],
+            indexes: [
+              { name: "unique_notes_title", fields: ["title"], unique: true },
+            ],
+          },
+          token,
+        )
+      ).status,
+      201,
+    );
+
+    const input = {
+      title: "Today's note",
+      done: false,
+      rating: 2.5,
+      private_note: "Internal",
+    };
+    const create = (body, bearer = token) =>
+      post("/api/collections/notes/records", body, bearer);
+    assert.equal((await create(input, secret)).status, 401);
+    const created = await create(input);
+    assert.equal(created.status, 201);
+    const record = await created.json();
+    assert.match(record.id, /^[a-f0-9-]{36}$/);
+    assert.ok(Number.isFinite(Date.parse(record.created_at)));
+    assert.deepEqual(record, {
+      id: record.id,
+      created_at: record.created_at,
+      updated_at: record.created_at,
+      title: input.title,
+      done: false,
+      rank: null,
+      rating: input.rating,
+    });
+    for (const invalid of [
+      { ...input, title: null },
+      { ...input, done: 0 },
+      { ...input, rank: 1.5 },
+      { ...input, id: "custom" },
+      { ...input, unknown: true },
+      { done: false },
+    ]) {
+      assert.equal((await create(invalid)).status, 400);
+    }
+    assert.equal((await create(input)).status, 409);
+  } finally {
+    await worker.dispose();
+  }
+
+  const { stdout } = await run("wrangler", [
+    "d1",
+    "execute",
+    "DB",
+    "--local",
+    "--persist-to",
+    persist,
+    "--json",
+    "--command",
+    "SELECT title, done, rank, rating, private_note FROM notes",
+  ]);
+  assert.deepEqual(JSON.parse(stdout)[0].results, [
+    {
+      title: "Today's note",
+      done: 0,
+      rank: null,
+      rating: 2.5,
+      private_note: "Internal",
     },
   ]);
 });

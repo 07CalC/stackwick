@@ -7,7 +7,7 @@ const scalarTypes = {
 
 type ScalarType = keyof typeof scalarTypes;
 
-interface FieldDefinition {
+export interface FieldDefinition {
   name: string;
   type: ScalarType;
   required: boolean;
@@ -20,12 +20,16 @@ interface IndexDefinition {
   unique: boolean;
 }
 
-export interface BaseCollectionSchema extends SchemaApplyIdentity {
+export interface BaseCollectionDefinition {
   name: string;
   kind: "base";
   fields: FieldDefinition[];
   indexes: IndexDefinition[];
 }
+
+export interface BaseCollectionSchema
+  extends SchemaApplyIdentity,
+    BaseCollectionDefinition {}
 
 const builtInFields = ["id", "created_at", "updated_at"];
 
@@ -126,9 +130,17 @@ export function parseBaseCollectionCreate(
     return null;
   }
   const identity = parseSchemaApplyIdentity(input);
+  const { id: _id, parentRevision: _parent, ...definition } = input;
+  const collection = parseBaseCollectionDefinition(definition);
+  return identity && collection ? { ...identity, ...collection } : null;
+}
+
+export function parseBaseCollectionDefinition(
+  input: unknown,
+): BaseCollectionDefinition | null {
+  if (!hasOnlyKeys(input, ["name", "kind", "fields", "indexes"])) return null;
   const { name, kind, fields = [], indexes = [] } = input;
   if (
-    !identity ||
     !isSchemaName(name) ||
     kind !== "base" ||
     !Array.isArray(fields) ||
@@ -155,7 +167,6 @@ export function parseBaseCollectionCreate(
     parsedIndexes.push(index);
   }
   return {
-    ...identity,
     name,
     kind,
     fields: parsedFields,

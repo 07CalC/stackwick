@@ -124,27 +124,28 @@ export async function createAdmin(
   db: AdminDatabase,
   { email, password, name }: AdminCreateInput,
   authorization: { sessionId: string } | { setup: true },
-): Promise<boolean> {
+): Promise<AdminIdentity | null> {
   const sessionId =
     "sessionId" in authorization ? authorization.sessionId : null;
   if (sessionId === null) {
     const existing = await db
       .prepare("SELECT 1 AS present FROM __admins LIMIT 1")
       .first<{ present: number }>();
-    if (existing) return false;
+    if (existing) return null;
   }
 
   const verifier = await createPasswordVerifier(password);
   const now = new Date().toISOString();
   // Check both authorization paths in the write, after password derivation.
-  const created = await db
+  return db
     .prepare(`
       INSERT INTO __admins (id, created_at, updated_at, email, password_verifier, name)
       SELECT ?, ?, ?, ?, ?, ?
       WHERE (? IS NULL AND NOT EXISTS (SELECT 1 FROM __admins))
         OR EXISTS (${liveAdminSessions} AND sessions.id = ?)
       ON CONFLICT(email) DO NOTHING
-      RETURNING id
+      RETURNING id, created_at, updated_at, email, name,
+        (SELECT fields FROM __collections WHERE name = '__admins') AS fields
     `)
     .bind(
       crypto.randomUUID(),
@@ -156,6 +157,5 @@ export async function createAdmin(
       sessionId,
       sessionId,
     )
-    .first<{ id: string }>();
-  return created !== null;
+    .first<AdminIdentity>();
 }
