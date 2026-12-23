@@ -474,7 +474,7 @@ collectionRoutes.post(
 );
 
 collectionRoutes.post(
-  "/:collection/auth/login",
+  "/:collection/auth-with-password",
   bodyLimit({ maxSize: 8192 }),
   async (context) => {
     context.header("Cache-Control", "no-store");

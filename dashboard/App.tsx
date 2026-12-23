@@ -84,7 +84,7 @@ function SignIn({
         setSetup(false);
       }
       onSignedIn(
-        await apiRequest()<Session>(`${adminPath}/auth/login`, {
+        await apiRequest()<Session>(`${adminPath}/auth-with-password`, {
           method: "POST",
           body: credentials,
         }),

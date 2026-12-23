@@ -148,7 +148,8 @@ test("collection record creation requires first-admin setup or a live admin sess
       responses[0].status === 201
         ? "first@example.test"
         : "second@example.test";
-    const loginPath = `${admins}/auth/login`;
+    const loginPath = `${admins}/auth-with-password`;
+    assert.equal((await post(`${admins}/auth/login`, firstEmail)).status, 404);
     const wrongPassword = randomBytes(24).toString("base64url");
     assert.equal(
       (await post(loginPath, firstEmail, undefined, wrongPassword)).status,
@@ -276,8 +277,8 @@ test("admin me returns the session's public record and respects logout", async (
     201,
   );
 
-  const firstLogin = await post("auth/login", undefined, credentials);
-  const secondLogin = await post("auth/login", undefined, credentials);
+  const firstLogin = await post("auth-with-password", undefined, credentials);
+  const secondLogin = await post("auth-with-password", undefined, credentials);
   assert.equal(firstLogin.status, 200);
   assert.equal(secondLogin.status, 200);
   const first = await firstLogin.json();
@@ -325,7 +326,7 @@ test("admin me returns the session's public record and respects logout", async (
       .status,
     201,
   );
-  const newLogin = await post("auth/login", undefined, newAdmin);
+  const newLogin = await post("auth-with-password", undefined, newAdmin);
   assert.equal(newLogin.status, 200);
   assert.equal(
     (await (await me((await newLogin.json()).token)).json()).name,
@@ -365,7 +366,7 @@ test("an admin can create a collection with one atomic schema save", async (t) =
     );
     assert.equal(creation.status, 201);
     const login = await post(
-      "/api/collections/__admins/auth/login",
+      "/api/collections/__admins/auth-with-password",
       credentials,
     );
     assert.equal(login.status, 200);
@@ -559,7 +560,7 @@ test("an admin can create a base record using its applied field definitions", as
       201,
     );
     const login = await post(
-      "/api/collections/__admins/auth/login",
+      "/api/collections/__admins/auth-with-password",
       credentials,
     );
     assert.equal(login.status, 200);
@@ -906,7 +907,7 @@ test("an admin can provision accounts in ordinary auth collections", async (t) =
       secret,
     );
     assert.equal(setup.status, 201);
-    const login = await post("/__admins/auth/login", credentials);
+    const login = await post("/__admins/auth-with-password", credentials);
     assert.equal(login.status, 200);
     const { token } = await login.json();
     let parentRevision = "root";
@@ -996,7 +997,7 @@ test("an admin can provision accounts in ordinary auth collections", async (t) =
       "ordinary login issues a session scoped to the account collection",
       async () => {
         const signIn = (collection, submittedPassword, email = input.email) =>
-          post(`/${collection}/auth/login`, {
+          post(`/${collection}/auth-with-password`, {
             email,
             password: submittedPassword,
           });
@@ -1130,7 +1131,7 @@ test("an admin can provision accounts in ordinary auth collections", async (t) =
       "ordinary logout revokes only the submitted session",
       async () => {
         const current = accountTokens.get("members");
-        const login = await post("/members/auth/login", {
+        const login = await post("/members/auth-with-password", {
           email: input.email,
           password,
         });
@@ -1188,7 +1189,7 @@ test("an admin can provision accounts in ordinary auth collections", async (t) =
       assert.equal(base.status, 201);
       const ordinaryToken = accountTokens.get("partners");
       for (const response of [
-        await post("/contacts/auth/login", credentials),
+        await post("/contacts/auth-with-password", credentials),
         await worker.fetch(
           new URL("/api/collections/contacts/auth/me", origin),
           {
@@ -1285,7 +1286,7 @@ test("a schema save adds fields and indexes without changing existing records", 
     const login = await send(
       setupWorker,
       "POST",
-      "/api/collections/__admins/auth/login",
+      "/api/collections/__admins/auth-with-password",
       credentials,
     );
     assert.equal(login.status, 200);
@@ -1488,7 +1489,7 @@ test("a portable schema imports atomically and preserves destination-only defini
       );
       const login = await send(
         "POST",
-        `${path}/__admins/auth/login`,
+        `${path}/__admins/auth-with-password`,
         credentials,
       );
       assert.equal(login.status, 200);
