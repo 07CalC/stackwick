@@ -6,6 +6,10 @@ export interface AdminCredentials {
   password: string;
 }
 
+export interface AdminCreateInput extends AdminCredentials {
+  name: string | null;
+}
+
 export interface AdminDatabase {
   prepare(query: string): {
     first<T>(): Promise<T | null>;
@@ -71,6 +75,7 @@ interface AdminIdentity {
   created_at: string;
   updated_at: string;
   email: string;
+  name: string | null;
   fields: string;
 }
 
@@ -81,7 +86,7 @@ export async function readAdminIdentity(
   if (!sessionTokenPattern.test(token)) return null;
   return db
     .prepare(`
-      SELECT admins.id, admins.created_at, admins.updated_at, admins.email, collection.fields
+      SELECT admins.id, admins.created_at, admins.updated_at, admins.email, admins.name, collection.fields
       ${liveAdminSessionRows} AND sessions.token_verifier = ?
     `)
     .bind(tokenVerifier(token))
@@ -117,7 +122,7 @@ export async function logoutAdmin(
 
 export async function createAdmin(
   db: AdminDatabase,
-  { email, password }: AdminCredentials,
+  { email, password, name }: AdminCreateInput,
   authorization: { sessionId: string } | { setup: true },
 ): Promise<boolean> {
   const sessionId =
@@ -134,14 +139,23 @@ export async function createAdmin(
   // Check both authorization paths in the write, after password derivation.
   const created = await db
     .prepare(`
-      INSERT INTO __admins (id, created_at, updated_at, email, password_verifier)
-      SELECT ?, ?, ?, ?, ?
+      INSERT INTO __admins (id, created_at, updated_at, email, password_verifier, name)
+      SELECT ?, ?, ?, ?, ?, ?
       WHERE (? IS NULL AND NOT EXISTS (SELECT 1 FROM __admins))
         OR EXISTS (${liveAdminSessions} AND sessions.id = ?)
       ON CONFLICT(email) DO NOTHING
       RETURNING id
     `)
-    .bind(crypto.randomUUID(), now, now, email, verifier, sessionId, sessionId)
+    .bind(
+      crypto.randomUUID(),
+      now,
+      now,
+      email,
+      verifier,
+      name,
+      sessionId,
+      sessionId,
+    )
     .first<{ id: string }>();
   return created !== null;
 }

@@ -1,6 +1,7 @@
 import { Hono } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import {
+  type AdminCreateInput,
   type AdminCredentials,
   type AdminDatabase,
   createAdmin,
@@ -49,6 +50,18 @@ function parseAdminCredentials(body: unknown): AdminCredentials | null {
   return { email, password };
 }
 
+function parseAdminCreateInput(body: unknown): AdminCreateInput | null {
+  if (typeof body !== "object" || body === null) return null;
+  const { name, ...loginFields } =
+    "name" in body ? body : { ...body, name: null };
+  const credentials = parseAdminCredentials(loginFields);
+  if (!credentials || (name !== null && typeof name !== "string")) return null;
+
+  const trimmedName = name?.trim() ?? null;
+  if (trimmedName === "") return null;
+  return { ...credentials, name: trimmedName };
+}
+
 const collectionRoutes = new Hono<{ Bindings: CollectionBindings }>();
 
 collectionRoutes.post(
@@ -75,15 +88,14 @@ collectionRoutes.post(
       if (collection !== "__admins") {
         return context.json({ error: "collection_not_found" }, 404);
       }
-      const credentials = parseAdminCredentials(
+      const input = parseAdminCreateInput(
         await context.req.json().catch(() => null),
       );
-      if (!credentials)
-        return context.json({ error: "invalid_credentials" }, 400);
+      if (!input) return context.json({ error: "invalid_credentials" }, 400);
 
       const created = await createAdmin(
         db,
-        credentials,
+        input,
         session ? { sessionId: session.id } : { setup: true },
       );
       if (!created) return context.json({ error: "create_conflict" }, 409);

@@ -180,7 +180,15 @@ test("admin me returns the session's public record and respects logout", async (
       },
       body: body ? JSON.stringify(body) : undefined,
     });
-  assert.equal((await post("records", secret, credentials)).status, 201);
+  assert.equal(
+    (await post("records", secret, { ...credentials, name: "   " })).status,
+    400,
+  );
+  assert.equal(
+    (await post("records", secret, { ...credentials, name: "  First Admin  " }))
+      .status,
+    201,
+  );
 
   const firstLogin = await post("auth/login", undefined, credentials);
   const secondLogin = await post("auth/login", undefined, credentials);
@@ -201,8 +209,10 @@ test("admin me returns the session's public record and respects logout", async (
   assert.deepEqual(Object.keys(record).sort(), [
     "created_at",
     "id",
+    "name",
     "updated_at",
   ]);
+  assert.equal(record.name, "First Admin");
   assert.match(record.id, /^[a-f0-9-]{36}$/);
   assert.ok(Number.isFinite(Date.parse(record.created_at)));
   assert.equal(record.created_at, record.updated_at);
@@ -218,7 +228,17 @@ test("admin me returns the session's public record and respects logout", async (
 
   const newAdmin = { email: "second@example.test", password };
   assert.equal((await post("records", first.token, newAdmin)).status, 401);
-  assert.equal((await post("records", second.token, newAdmin)).status, 201);
+  assert.equal(
+    (await post("records", second.token, { ...newAdmin, name: "Second Admin" }))
+      .status,
+    201,
+  );
+  const newLogin = await post("auth/login", undefined, newAdmin);
+  assert.equal(newLogin.status, 200);
+  assert.equal(
+    (await (await me((await newLogin.json()).token)).json()).name,
+    "Second Admin",
+  );
 });
 
 test("readiness requires an explicitly bootstrapped D1 database", async (t) => {
@@ -281,7 +301,8 @@ test("upgrading an existing bootstrap installs the catalog and session schema", 
   ]);
   assert.deepEqual(JSON.parse(stdout)[0].results, [
     {
-      fields: '[{"name":"email","type":"text","required":true,"unique":true}]',
+      fields:
+        '[{"name":"email","type":"text","required":true,"unique":true},{"name":"name","type":"text","required":false,"public":true}]',
       indexes: "[]",
       admins: 0,
       sessions: 0,

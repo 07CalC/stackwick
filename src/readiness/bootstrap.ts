@@ -13,6 +13,15 @@ export async function bootstrapIsReady(
           SELECT 1 FROM __collections
           WHERE name = '__admins' AND kind = 'auth' AND is_system = 1
             AND json_array_length(fields) > 0 AND json_type(indexes) = 'array'
+            AND EXISTS (
+              SELECT 1 FROM json_each(__collections.fields)
+              WHERE json_extract(value, '$.name') = 'name'
+                AND json_type(value, '$.public') = 'true'
+            )
+        )
+        AND EXISTS (
+          SELECT 1 FROM pragma_table_info('__admins')
+          WHERE name = 'name' AND type = 'TEXT'
         )
         AND (
           SELECT COUNT(*) FROM sqlite_schema

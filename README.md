@@ -16,7 +16,7 @@ bun run db:migrate:local
 bun run dev
 ```
 
-`GET http://localhost:8787/api/health` returns `200` with `{"status":"ok"}` whenever the Worker can serve requests. `GET http://localhost:8787/ready` returns `200` with `{"ready":true}` after the bootstrap migrations and `503` with `{"ready":false}` if the required schema is missing or D1 is unavailable. Run `bun run db:migrate:local` again to upgrade a database created with the original bootstrap. Run `bun run test` for the local Worker tests or `bun run check` for formatting, lint, strict TypeScript, tests, and the dry-run Worker build.
+`GET http://localhost:8787/api/health` returns `200` with `{"status":"ok"}` whenever the Worker can serve requests. `GET http://localhost:8787/ready` returns `200` with `{"ready":true}` after the bootstrap migrations and `503` with `{"ready":false}` if the required schema is missing or D1 is unavailable. Run `bun run db:migrate:local` again to upgrade an existing local database. Run `bun run test` for the local Worker tests or `bun run check` for formatting, lint, strict TypeScript, tests, and the dry-run Worker build.
 
 ## Cloudflare deployment
 
@@ -32,7 +32,7 @@ Send `POST /api/collections/__admins/records` with `Authorization: Bearer <setup
 
 To create another admin, sign in at `POST /api/collections/__admins/auth/login` with your admin email and password. Use the returned session token as the bearer token on the same record creation endpoint, with the new admin's email and password in the body.
 
-To read the signed-in admin's record, send `GET /api/collections/__admins/auth/me` with the current bearer token.
+Admin creation accepts an optional `name` alongside `email` and `password`. To read the signed-in admin's record, including their name, send `GET /api/collections/__admins/auth/me` with the current bearer token.
 
 To sign out, send `POST /api/collections/__admins/auth/logout` with the current bearer token. A `204` response confirms the Worker has revoked that session.
 
