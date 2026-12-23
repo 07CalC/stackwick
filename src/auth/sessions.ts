@@ -17,18 +17,22 @@ export function tokenVerifier(token: string): string {
   return createHash("sha256").update(token).digest("hex");
 }
 
+async function authCollectionTable(
+  db: CollectionSchemaDatabase,
+  name: string,
+): Promise<string | null> {
+  if (name === "__admins") return "__admins";
+  const applied = await readApplicationCollection(db, name);
+  return applied?.collection.kind === "auth" ? applied.collection.name : null;
+}
+
 export async function loginCollectionAccount(
   db: CollectionSchemaDatabase,
   name: string,
   { email, password }: AccountCredentials,
 ): Promise<IssuedSession | "collection_not_found" | null> {
-  const isSystem = name === "__admins";
-  let table = "__admins";
-  if (!isSystem) {
-    const applied = await readApplicationCollection(db, name);
-    if (applied?.collection.kind !== "auth") return "collection_not_found";
-    table = applied.collection.name;
-  }
+  const table = await authCollectionTable(db, name);
+  if (!table) return "collection_not_found";
 
   const account = await db
     .prepare(`SELECT id, password_verifier FROM "${table}" WHERE email = ?`)
@@ -60,11 +64,45 @@ export async function loginCollectionAccount(
       now,
       expiresAt,
       table,
-      Number(isSystem),
+      Number(table === "__admins"),
       account.id,
       email,
       account.password_verifier,
     )
     .first<{ id: string }>();
   return inserted ? { token, expiresAt } : null;
+}
+
+// Callers supply a validated auth table. The lookup stays scoped to its collection.
+export function liveCollectionSessionRowsSql(table: string): string {
+  return `
+    FROM __sessions AS sessions
+    JOIN "${table}" AS account ON account.id = sessions.record_id
+    JOIN __collections AS catalog ON catalog.name = sessions.collection_name
+    WHERE sessions.collection_name = ? AND sessions.token_verifier = ?
+      AND ${liveSessionConditionsSql}
+      AND catalog.kind = 'auth' AND catalog.is_system = ?
+  `;
+}
+
+type LogoutResult = "revoked" | "unauthorized" | "collection_not_found";
+
+export async function logoutCollectionSession(
+  db: CollectionSchemaDatabase,
+  name: string,
+  token: string | undefined,
+): Promise<LogoutResult> {
+  const table = await authCollectionTable(db, name);
+  if (!table) return "collection_not_found";
+  if (!token || !sessionTokenPattern.test(token)) return "unauthorized";
+
+  const session = await db
+    .prepare(`
+      UPDATE __sessions SET revoked_at = unixepoch()
+      WHERE id = (SELECT sessions.id ${liveCollectionSessionRowsSql(table)})
+      RETURNING id
+    `)
+    .bind(table, tokenVerifier(token), Number(table === "__admins"))
+    .first<{ id: string }>();
+  return session ? "revoked" : "unauthorized";
 }

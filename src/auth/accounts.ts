@@ -16,7 +16,7 @@ import { currentSchemaRevisionSql } from "../schema/revision";
 import { readAdminIdentity } from "./admins";
 import { createPasswordVerifier } from "./password";
 import {
-  liveSessionConditionsSql,
+  liveCollectionSessionRowsSql,
   sessionTokenPattern,
   tokenVerifier,
 } from "./sessions";
@@ -80,14 +80,9 @@ export async function readCollectionIdentity(
   const identity = await db
     .prepare(`
       SELECT ${columns}, ${currentSchemaRevisionSql} AS __revision
-      FROM __sessions AS sessions
-      JOIN "${collection.name}" AS account ON account.id = sessions.record_id
-      JOIN __collections AS catalog ON catalog.name = sessions.collection_name
-      WHERE sessions.collection_name = ? AND sessions.token_verifier = ?
-        AND ${liveSessionConditionsSql}
-        AND catalog.kind = 'auth' AND catalog.is_system = 0
+      ${liveCollectionSessionRowsSql(collection.name)}
     `)
-    .bind(collection.name, tokenVerifier(token))
+    .bind(collection.name, tokenVerifier(token), 0)
     .first<AccountRecord & { __revision: string }>();
   if (!identity) return null;
   const { __revision: currentRevision, ...record } = identity;

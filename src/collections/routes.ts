@@ -9,11 +9,13 @@ import {
 import {
   type AdminCreateInput,
   createAdmin,
-  logoutAdmin,
   matchesSetupSecret,
   resolveAdminSession,
 } from "../auth/admins";
-import { loginCollectionAccount } from "../auth/sessions";
+import {
+  loginCollectionAccount,
+  logoutCollectionSession,
+} from "../auth/sessions";
 import {
   applyCollection,
   type CollectionSchemaDatabase,
@@ -497,15 +499,16 @@ collectionRoutes.get("/:collection/auth/me", async (context) => {
 
 collectionRoutes.post("/:collection/auth/logout", async (context) => {
   context.header("Cache-Control", "no-store");
-  if (context.req.param("collection") !== "__admins") {
-    return context.json({ error: "collection_not_found" }, 404);
-  }
-
   const token = readBearerToken(context.req.header("Authorization"));
   try {
-    if (token && (await logoutAdmin(context.env.DB, token))) {
-      return context.body(null, 204);
-    }
+    const result = await logoutCollectionSession(
+      context.env.DB,
+      context.req.param("collection"),
+      token,
+    );
+    if (result === "collection_not_found")
+      return context.json({ error: result }, 404);
+    if (result === "revoked") return context.body(null, 204);
     context.header("WWW-Authenticate", "Bearer");
     return context.json({ error: "unauthorized" }, 401);
   } catch {

@@ -917,6 +917,17 @@ test("an admin can provision accounts in ordinary auth collections", async (t) =
     }
 
     const accountTokens = new Map();
+    const rememberSession = (name, record, session) => {
+      expectedSessions.push({
+        collection_name: name,
+        record_id: record.id,
+        expires_at: session.expiresAt,
+        lifetime: 3600,
+        token_verifier: createHash("sha256")
+          .update(session.token)
+          .digest("hex"),
+      });
+    };
     await t.test(
       "ordinary login issues a session scoped to the account collection",
       async () => {
@@ -938,15 +949,7 @@ test("an admin can provision accounts in ordinary auth collections", async (t) =
           assert.equal(session.token.length, 43);
           assert.ok(Number.isSafeInteger(session.expiresAt));
           accountTokens.set(name, session.token);
-          expectedSessions.push({
-            collection_name: name,
-            record_id: record.id,
-            expires_at: session.expiresAt,
-            lifetime: 3600,
-            token_verifier: createHash("sha256")
-              .update(session.token)
-              .digest("hex"),
-          });
+          rememberSession(name, record, session);
 
           for (const pathname of [
             "",
@@ -1018,6 +1021,50 @@ test("an admin can provision accounts in ordinary auth collections", async (t) =
         });
       },
     );
+
+    await t.test(
+      "ordinary logout revokes only the submitted session",
+      async () => {
+        const current = accountTokens.get("members");
+        const login = await post("/members/auth/login", {
+          email: input.email,
+          password,
+        });
+        assert.equal(login.status, 200);
+        const other = await login.json();
+        rememberSession("members", member, other);
+
+        const logout = (name, bearer) =>
+          post(`/${name}/auth/logout`, undefined, bearer);
+        const me = (name, bearer) =>
+          worker.fetch(new URL(`/api/collections/${name}/auth/me`, origin), {
+            headers: { Authorization: `Bearer ${bearer}` },
+          });
+        const responses = await Promise.all([
+          logout("members", current),
+          logout("members", current),
+        ]);
+        assert.deepEqual(
+          responses.map(({ status }) => status).sort(),
+          [204, 401],
+        );
+        const revoked = responses.find(({ status }) => status === 204);
+        assert.equal(revoked.headers.get("Cache-Control"), "no-store");
+        assert.equal(await revoked.text(), "");
+        assert.equal((await me("members", current)).status, 401);
+        assert.equal((await logout("partners", other.token)).status, 401);
+        assert.equal((await logout("members", token)).status, 401);
+        assert.equal((await logout("members")).status, 401);
+        assert.equal((await logout("missing", other.token)).status, 404);
+        const stillAuthorized = await me("members", other.token);
+        assert.equal(stillAuthorized.status, 200);
+        assert.deepEqual(await stillAuthorized.json(), member);
+        assert.equal(
+          (await me("partners", accountTokens.get("partners"))).status,
+          200,
+        );
+      },
+    );
   } finally {
     await worker.dispose();
   }
@@ -1042,14 +1089,16 @@ test("an admin can provision accounts in ordinary auth collections", async (t) =
   assert.equal(stored.internal_note, "Internal");
   assert.ok(await verifyPassword(password, stored.password_verifier));
   assert.equal(sessions.length, expectedSessions.length);
-  for (const [
-    index,
-    { token_verifier: verifier, ...session },
-  ] of sessions.entries()) {
-    const { token_verifier: expectedVerifier, ...expected } =
-      expectedSessions[index];
+  for (const {
+    token_verifier: expectedVerifier,
+    ...expected
+  } of expectedSessions) {
+    const storedSession = sessions.find(
+      ({ token_verifier: verifier }) => verifier === expectedVerifier,
+    );
+    assert.ok(storedSession);
+    const { token_verifier: _verifier, ...session } = storedSession;
     assert.deepEqual(session, expected);
-    assert.ok(verifier === expectedVerifier);
   }
 });
 

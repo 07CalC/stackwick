@@ -70,22 +70,6 @@ export async function resolveAdminSession(
     .first<{ id: string }>();
 }
 
-export async function logoutAdmin(
-  db: AdminDatabase,
-  token: string,
-): Promise<boolean> {
-  if (!sessionTokenPattern.test(token)) return false;
-  const revoked = await db
-    .prepare(`
-      UPDATE __sessions SET revoked_at = unixepoch()
-      WHERE id = (${liveAdminSessions} AND sessions.token_verifier = ?)
-      RETURNING id
-    `)
-    .bind(tokenVerifier(token))
-    .first<{ id: string }>();
-  return revoked !== null;
-}
-
 export async function createAdmin(
   db: AdminDatabase,
   { email, password, name }: AdminCreateInput,
