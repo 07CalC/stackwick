@@ -74,7 +74,7 @@ The generated predicate uses the query aliases `rule_record` and `rule_new` for 
 
 Migration `0007` adds five nullable `TEXT` columns to `__collections`: `list_rule`, `view_rule`, `create_rule`, `update_rule`, and `delete_rule`. Each holds one JSON object with `source` and `compiled` together. SQL `NULL` means unset; it is distinct from storing an explicit `false` rule. A record operation can select just its rule column.
 
-The migration leaves every rule unset, including those for `__admins`. The Worker still uses the fixed admin-only policy. Seeding system rules and enforcing stored policies are separate steps.
+The migration leaves every rule unset. The deployment script runs `bun run db:seed-system-rules --remote` after applying migrations and before deploying the Worker. For a local database, run `bun run db:migrate:local`, then `bun run db:seed-system-rules --local`. The seed compiles and saves all five `__admins` rules in one statement. It can be rerun when the stored policy already matches, but fails rather than replacing a different or partial policy. It doesn't create an admin account. The Worker still uses the fixed admin-only policy until stored-rule enforcement is wired in.
 
 When rule editing is wired in, omitting an operation from a schema update will preserve its rule, `null` will clear it, and a source string will replace it after successful compilation. The Worker will select columns from the fixed operation list and save changes under the same schema revision.
 
