@@ -1,10 +1,7 @@
 import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
-import {
-  compileApiRule,
-  compileFirstAdminCreateRule,
-} from "../src/authorization/api-rule-compiler.ts";
+import { compileApiRule } from "../src/authorization/api-rule-compiler.ts";
 import {
   apiRuleLimits,
   lexApiRule,
@@ -161,7 +158,9 @@ test("rejects invalid syntax, types, scopes and lookups with source offsets", ()
       /private/,
     ],
     ["exists(project_members, exists(notes, true))", "compile", /Nested/],
-    ["empty(__admins)", "compile", /reserved/],
+    ["exists(project_members, empty(notes))", "compile", /Nested/],
+    ["empty(missing)", "compile", /registered collection/],
+    ["empty(__sessions)", "compile", /registered collection/],
   ]) {
     assert.throws(() => compileApiRule(source, { ...context, catalog }), {
       phase,
@@ -200,27 +199,41 @@ test("bounds rule source, token count, nesting and generated bindings", () => {
   });
 });
 
-test("first-admin helper can guard a conditional insert but cannot be authored as a rule", (t) => {
-  const admins = collection("__admins", [], "auth", true);
-  const catalog = [admins];
-  assert.throws(
-    () =>
-      compileApiRule("empty(__admins)", {
-        collection: "__admins",
-        operation: "create",
-        catalog,
-      }),
-    { phase: "compile" },
-  );
-  const rule = compileFirstAdminCreateRule(catalog);
-  assert.deepEqual(rule.dependencies, [{ collection: "__admins" }]);
+test("empty can guard a conditional insert into an application collection", (t) => {
+  const rule = compileApiRule("empty(notes)", {
+    ...context,
+    operation: "create",
+  });
+  assert.deepEqual(rule.dependencies, [{ collection: "notes" }]);
   assert.deepEqual(rule.bindings, []);
   const db = new DatabaseSync(":memory:");
   t.after(() => db.close());
-  db.exec("CREATE TABLE __admins (id TEXT PRIMARY KEY)");
+  db.exec("CREATE TABLE notes (id TEXT PRIMARY KEY)");
   const insert = db.prepare(
-    `INSERT INTO __admins SELECT ? WHERE ${rule.sql} RETURNING id`,
+    `INSERT INTO notes SELECT ? WHERE ${rule.sql} RETURNING id`,
   );
   assert.equal(insert.get("first").id, "first");
   assert.equal(insert.get("second"), undefined);
+});
+
+test("empty can check another registered collection, including __admins", (t) => {
+  const rule = compileApiRule("empty(project_members) && empty(__admins)", {
+    ...context,
+    catalog: [...context.catalog, collection("__admins", [], "auth", true)],
+  });
+  assert.deepEqual(rule.dependencies, [
+    { collection: "project_members" },
+    { collection: "__admins" },
+  ]);
+  const db = new DatabaseSync(":memory:");
+  t.after(() => db.close());
+  db.exec(
+    "CREATE TABLE project_members (id TEXT); CREATE TABLE __admins (id TEXT)",
+  );
+  const allowed = db.prepare(`SELECT 1 WHERE ${rule.sql}`);
+  assert.ok(allowed.get());
+  db.exec("INSERT INTO project_members VALUES ('member')");
+  assert.equal(allowed.get(), undefined);
+  db.exec("DELETE FROM project_members; INSERT INTO __admins VALUES ('admin')");
+  assert.equal(allowed.get(), undefined);
 });

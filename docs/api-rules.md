@@ -12,7 +12,7 @@ This spec covers the planned rules language for collection records. Each collect
 | Null tests | `is null`, `is not null` |
 | Grouping | `(expression)` |
 | Collection lookup | `exists(collection, predicate)` |
-| System-only helper | `empty(__admins)` |
+| Collection emptiness | `empty(collection)` |
 
 Keywords are lowercase. Collection and field names follow the catalog's identifier rules. From tightest to loosest, precedence is grouping and primary expressions, comparisons and null tests, `!`, `&&`, then `||`. Comparisons do not chain.
 
@@ -51,7 +51,9 @@ exists(project_members,
 
 Inside `exists`, qualify lookup fields with the collection name. That name is in scope only inside the lookup predicate; `@record` and `@new` still refer to the operation's target row. There is no `as` syntax. The compiler may use internal SQL aliases to distinguish outer and inner rows.
 
-`exists` emits a correlated SQL `EXISTS` when the predicate references the outer row. It reads data directly without applying the looked-up collection's API rules. Since a grant can reveal that a matching row exists, v1 permits only visible fields in application collections. Private and system tables and nested lookups are unavailable. Index fields used together in lookup predicates, such as `(project_id, user_id)` in this example.
+`exists` emits a correlated SQL `EXISTS` when the predicate references the outer row. It reads data directly without applying the looked-up collection's API rules. Since a grant can reveal that a matching row exists, `exists` permits only visible fields in application collections. Index fields used together in lookup predicates, such as `(project_id, user_id)` in this example.
+
+`empty(collection)` compiles to `NOT EXISTS` and is true when the named collection has zero rows, regardless of its API rules. It works in any operation and can check the target collection or another registered collection, including `__admins`. Internal tables such as `__collections`, `__migrations`, and `__sessions` are not collections. Neither `exists` nor `empty` can appear inside an `exists` predicate in v1.
 
 ## First-admin policy
 

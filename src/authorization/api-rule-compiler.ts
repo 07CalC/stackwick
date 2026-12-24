@@ -52,25 +52,6 @@ export function compileApiRule(
   source: string,
   context: ApiRuleCompileContext,
 ): CompiledApiRule {
-  return compile(source, context, false);
-}
-
-/** The caller must enforce the setup secret before evaluating this predicate. */
-export function compileFirstAdminCreateRule(
-  catalog: readonly CatalogEntry[],
-): CompiledApiRule {
-  return compile(
-    "empty(__admins)",
-    { operation: "create", collection: "__admins", catalog },
-    true,
-  );
-}
-
-function compile(
-  source: string,
-  context: ApiRuleCompileContext,
-  allowEmpty: boolean,
-): CompiledApiRule {
   const expression = parseApiRule(source);
   const { operation, catalog } = context;
   const selected = catalog.find(({ name }) => name === context.collection);
@@ -221,23 +202,18 @@ function compile(
           sql: `(EXISTS (SELECT 1 FROM "${entry.name}" AS "rule_lookup" WHERE ${where}))`,
         };
       }
-      case "empty":
-        if (
-          !allowEmpty ||
-          node.collection !== "__admins" ||
-          !target.isSystem ||
-          target.kind !== "auth"
-        ) {
-          reject(
-            node.offset,
-            "The empty helper is reserved for first-admin setup",
-          );
+      case "empty": {
+        if (lookup) reject(node.offset, "Nested lookups are not supported");
+        const entry = catalog.find(({ name }) => name === node.collection);
+        if (!entry || !isCatalogTableName(entry.name, entry.isSystem)) {
+          reject(node.offset, "Empty check requires a registered collection");
         }
-        dependencies.set("__admins", { collection: "__admins" });
+        dependencies.set(entry.name, { collection: entry.name });
         return {
           type: "boolean",
-          sql: '(NOT EXISTS (SELECT 1 FROM "__admins"))',
+          sql: `(NOT EXISTS (SELECT 1 FROM "${entry.name}"))`,
         };
+      }
     }
   }
 
