@@ -102,7 +102,7 @@ test("the Worker serves the dashboard SPA and its same-origin assets at /_/", as
   }
 });
 
-test("saved read rules scope rows and pagination totals to their owner", async (t) => {
+test("saved rules scope reads, pagination totals, and creates to the owner", async (t) => {
   const persist = await mkdtemp(join(tmpdir(), "stackwick-read-rules-"));
   t.after(() => rm(persist, { recursive: true, force: true }));
   await applyLocalMigrations(persist);
@@ -165,11 +165,13 @@ test("saved read rules scope rows and pagination totals to their owner", async (
     };
     const account = await request("POST", "/users/records", token, credentials);
     assert.equal(account.status, 201);
+    const id = (await account.json()).id;
     const note = await request("POST", "/notes/records", token, {
-      owner_id: (await account.json()).id,
+      owner_id: id,
     });
     assert.equal(note.status, 201);
     return {
+      id,
       token: await login("users", credentials),
       note: (await note.json()).id,
     };
@@ -244,6 +246,30 @@ test("saved read rules scope rows and pagination totals to their owner", async (
     (await request("GET", `/notes/records/${alice.note}`, alice.token)).status,
     200,
   );
+  const create = (caller, owner_id) =>
+    request("POST", "/notes/records", caller, { owner_id });
+  assert.equal((await create(alice.token, alice.id)).status, 401);
+  assert.equal(
+    (
+      await save("allow-owner-create", "clear-list", {
+        create: '@auth.collection = "users" && @new.owner_id = @auth.id',
+      })
+    ).status,
+    200,
+  );
+  assert.equal((await create(alice.token, bob.id)).status, 401);
+  assert.equal((await create(null, alice.id)).status, 401);
+  assert.equal((await create(alice.token, alice.id)).status, 201);
+  assert.equal((await create(token, bob.id)).status, 201);
+  assert.equal(
+    (await (await request("GET", "/notes/records", token)).json()).totalItems,
+    4,
+  );
+  assert.equal(
+    (await save("clear-create", "allow-owner-create", { create: null })).status,
+    200,
+  );
+  assert.equal((await create(alice.token, alice.id)).status, 401);
 });
 
 test("collection record creation requires a live admin session for every collection", async (t) => {
@@ -408,10 +434,10 @@ test("admin me returns the session's public record and respects logout", async (
     });
 
   const firstLogin = await post("auth-with-password", undefined, credentials);
-  const secondLogin = await post("auth-with-password", undefined, credentials);
   assert.equal(firstLogin.status, 200);
-  assert.equal(secondLogin.status, 200);
   const first = await firstLogin.json();
+  const secondLogin = await post("auth-with-password", undefined, credentials);
+  assert.equal(secondLogin.status, 200);
   const second = await secondLogin.json();
 
   const me = (token) =>

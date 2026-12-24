@@ -1,4 +1,4 @@
-import type { RecordReadPolicy } from "../authorization/record-rules";
+import type { RecordPolicy } from "../authorization/record-rules";
 import type { WritableRecordCollection } from "../collections/catalog";
 import type { CollectionSchemaDatabase } from "../schema/apply-collection";
 import { currentSchemaRevisionSql } from "../schema/revision";
@@ -33,7 +33,7 @@ export async function listCollectionRecords(
   db: CollectionSchemaDatabase,
   target: WritableRecordCollection,
   { page, perPage, offset }: RecordPage,
-  { gate, filter }: RecordReadPolicy,
+  { gate, filter }: RecordPolicy,
 ): Promise<RecordList | "schema_conflict" | "unauthorized"> {
   const { table, columns, fields } = recordSelection(target);
   const revision = target.revision;
@@ -84,7 +84,7 @@ export async function viewCollectionRecord(
   db: CollectionSchemaDatabase,
   target: WritableRecordCollection,
   id: string,
-  { gate, filter }: RecordReadPolicy,
+  { gate, filter }: RecordPolicy,
 ): Promise<
   ProjectedRecord | "record_not_found" | "schema_conflict" | "unauthorized"
 > {

@@ -1,3 +1,8 @@
+import {
+  type EditableRuleOperation,
+  editableRuleColumns,
+  type RuleSources,
+} from "../authorization/rule-storage";
 import type { CollectionSchemaDatabase } from "../schema/apply-collection";
 import {
   type FieldDefinition,
@@ -12,7 +17,7 @@ export interface CatalogCollection {
   isSystem: boolean;
   fields: Record<string, unknown>[];
   indexes: Record<string, unknown>[];
-  rules?: ReadRuleSources;
+  rules?: RuleSources;
 }
 
 export interface WritableRecordCollection {
@@ -34,6 +39,7 @@ type CatalogRow = { revision: string } & (
       indexes: string;
       list_source: string | null;
       view_source: string | null;
+      create_source: string | null;
     }
 );
 
@@ -47,7 +53,8 @@ export async function readCollectionCatalog(
       SELECT state.revision, collection.name, collection.kind,
         collection.is_system, collection.fields, collection.indexes,
         json_extract(collection.list_rule, '$.source') AS list_source,
-        json_extract(collection.view_rule, '$.source') AS view_source
+        json_extract(collection.view_rule, '$.source') AS view_source,
+        json_extract(collection.create_rule, '$.source') AS create_source
       FROM (SELECT ${currentSchemaRevisionSql} AS revision) AS state
       LEFT JOIN __collections AS collection ON (? IS NULL OR collection.name = ?)
       ORDER BY collection.name
@@ -60,9 +67,10 @@ export async function readCollectionCatalog(
   const collections: CatalogCollection[] = [];
   for (const row of results) {
     if (row.name === null) continue;
-    const rules: ReadRuleSources = {};
+    const rules: RuleSources = {};
     if (typeof row.list_source === "string") rules.list = row.list_source;
     if (typeof row.view_source === "string") rules.view = row.view_source;
+    if (typeof row.create_source === "string") rules.create = row.create_source;
     collections.push({
       name: row.name,
       kind: row.kind,
@@ -78,11 +86,11 @@ export async function readCollectionCatalog(
 export async function readRecordCollectionWithRule(
   db: Pick<CollectionSchemaDatabase, "prepare">,
   name: string,
-  operation: ReadOperation,
+  operation: EditableRuleOperation,
 ): Promise<(WritableRecordCollection & { rule: string | null }) | null> {
   const row = await db
     .prepare(`
-    SELECT name, kind, is_system, fields, ${readRuleColumns[operation]} AS rule,
+    SELECT name, kind, is_system, fields, ${editableRuleColumns[operation]} AS rule,
       ${currentSchemaRevisionSql} AS revision
     FROM __collections WHERE name = ?
   `)
@@ -133,9 +141,3 @@ export async function readWritableRecordCollection(
     revision,
   };
 }
-
-import {
-  type ReadOperation,
-  type ReadRuleSources,
-  readRuleColumns,
-} from "../authorization/read-rule-storage";

@@ -76,43 +76,41 @@ export async function insertCollectionRecord(
     ...identity.map(([, value]) => value),
   ];
   // One JSON binding leaves room for the rule, session, and revision checks on wide tables.
+  const quotedColumns = columns.map((name) => `"${name}"`).join(", ");
   const projectedValues = columns.map(
-    (_, index) => `json_extract(input_json, '$[${index}]')`,
+    (name, index) => `json_extract(input_json, '$[${index}]') AS "${name}"`,
   );
 
-  let row: BaseRecord | null;
   try {
-    row = await db
-      .prepare(`
-      INSERT INTO "${table}" (${columns.map((name) => `"${name}"`).join(", ")})
-      SELECT ${projectedValues.join(", ")}
-      FROM (SELECT ? AS input_json)
-      WHERE ${currentSchemaRevisionSql} = ?
-        AND ${rule.sql}
-      RETURNING ${returningColumns(fields)}
-    `)
-      .bind(JSON.stringify(stored), revision, ...rule.bindings)
-      .first<BaseRecord>();
+    const [insert, state] = await db.batch([
+      db
+        .prepare(`
+        INSERT INTO "${table}" (${quotedColumns})
+        SELECT ${quotedColumns}
+        FROM (
+          SELECT ${projectedValues.join(", ")} FROM (SELECT ? AS input_json)
+        ) AS rule_new
+        WHERE ${currentSchemaRevisionSql} = ? AND (${rule.sql})
+        RETURNING ${returningColumns(fields)}
+      `)
+        .bind(JSON.stringify(stored), revision, ...rule.bindings),
+      db.prepare(`SELECT ${currentSchemaRevisionSql} AS revision`),
+    ]);
+    const [row] = insert.results as BaseRecord[];
+    if (row)
+      return {
+        status: "created",
+        record: projectCollectionRecord(catalogFields, row),
+      };
+    const [current] = state.results as { revision: string }[];
+    if (!current) throw new Error("Record create state is unavailable");
+    return {
+      status: current.revision === revision ? "unauthorized" : "conflict",
+    };
   } catch (error) {
     if (isUniqueConflict(error)) return { status: "conflict" };
     throw error;
   }
-  if (row)
-    return {
-      status: "created",
-      record: projectCollectionRecord(catalogFields, row),
-    };
-
-  const state = await db
-    .prepare(`
-      SELECT (${rule.sql}) AS authorized,
-        ${currentSchemaRevisionSql} AS revision
-    `)
-    .bind(...rule.bindings)
-    .first<{ authorized: number; revision: string }>();
-  if (!state) throw new Error("Record create state is unavailable");
-  if (!state.authorized) return { status: "unauthorized" };
-  return { status: "conflict" };
 }
 
 export async function updateBaseRecord(

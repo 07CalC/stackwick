@@ -2,9 +2,10 @@ import { type AdminDatabase, liveAdminSessions } from "../auth/admins";
 import { compileApiRule } from "../authorization/api-rule-compiler";
 import { ApiRuleError } from "../authorization/api-rule-lexer";
 import {
-  type ReadRuleSources,
-  readRuleColumns,
-} from "../authorization/read-rule-storage";
+  editableRuleColumns,
+  editableRuleOperations,
+  type RuleSources,
+} from "../authorization/rule-storage";
 import { readCollectionCatalog } from "../collections/catalog";
 import {
   type CollectionSchema,
@@ -92,7 +93,7 @@ export async function applyCollection(
 }
 
 type UpdateResult =
-  | { status: "updated"; collection: CollectionSchema; rules: ReadRuleSources }
+  | { status: "updated"; collection: CollectionSchema; rules: RuleSources }
   | { status: "invalid_rule"; offset: number; message: string }
   | { status: "missing" | "invalid" | SchemaConflict };
 
@@ -175,7 +176,7 @@ export async function updateCollection(
         newCollections: [],
       } satisfies SchemaWrites);
   try {
-    for (const operation of ["list", "view"] as const) {
+    for (const operation of editableRuleOperations) {
       const source = rules[operation];
       if (
         source === undefined ||
@@ -196,7 +197,7 @@ export async function updateCollection(
       writes.statements.push(
         db
           .prepare(
-            `UPDATE __collections SET ${readRuleColumns[operation]} = ? WHERE name = ? AND is_system = 0`,
+            `UPDATE __collections SET ${editableRuleColumns[operation]} = ? WHERE name = ? AND is_system = 0`,
           )
           .bind(stored, desired.name),
       );
@@ -212,7 +213,7 @@ export async function updateCollection(
       for (const entry of catalog.collections) {
         if (entry.isSystem) continue;
         const sources = entry.name === desired.name ? nextRules : entry.rules;
-        for (const operation of ["list", "view"] as const) {
+        for (const operation of editableRuleOperations) {
           const source = sources?.[operation];
           if (source !== undefined)
             compileApiRule(source, {

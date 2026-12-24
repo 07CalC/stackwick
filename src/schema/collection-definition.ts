@@ -1,3 +1,8 @@
+import {
+  editableRuleOperations,
+  type RuleEdits,
+} from "../authorization/rule-storage.ts";
+
 const scalarTypes = {
   text: "TEXT",
   integer: "INTEGER",
@@ -34,7 +39,7 @@ export interface CollectionSchema
 export interface CollectionUpdate {
   schema: CollectionSchema;
   explicitVisibility: ReadonlySet<string>;
-  rules: ReadRuleEdits;
+  rules: RuleEdits;
 }
 
 const builtInFields = ["id", "created_at", "updated_at"];
@@ -261,10 +266,10 @@ export function parseCollectionUpdate(
     return null;
   }
   const { rules: inputRules, ...definition } = input;
-  const rules: ReadRuleEdits = {};
+  const rules: RuleEdits = {};
   if (inputRules !== undefined) {
-    if (!hasOnlyKeys(inputRules, ["list", "view"])) return null;
-    for (const operation of ["list", "view"] as const) {
+    if (!hasOnlyKeys(inputRules, [...editableRuleOperations])) return null;
+    for (const operation of editableRuleOperations) {
       const source = inputRules[operation];
       if (source === undefined) continue;
       if (source !== null && typeof source !== "string") return null;
@@ -391,5 +396,3 @@ export function compileCollectionUpdate(
     indexNames: indexes.map((index) => index.name),
   };
 }
-
-import type { ReadRuleEdits } from "../authorization/read-rule-storage";

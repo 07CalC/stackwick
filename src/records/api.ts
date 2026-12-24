@@ -8,7 +8,7 @@ import {
   type CompiledRecordRule,
   compileRecordOperationRule,
   type RecordOperation,
-  resolveReadPolicy,
+  resolveRecordPolicy,
 } from "../authorization/record-rules";
 import {
   readRecordCollectionWithRule,
@@ -76,10 +76,24 @@ export async function createCollectionRecord(
   collectionName: string,
   body: unknown,
 ): Promise<RecordApiResult<CollectionRecord>> {
-  const rule = authorize(request, collectionName, "create");
-  if (!rule) return failure("unauthorized");
-  const target = await readWritableRecordCollection(request.db, collectionName);
-  if (!target) return failure("collection_not_found");
+  const target = await readRecordCollectionWithRule(
+    request.db,
+    collectionName,
+    "create",
+  );
+  if (!target)
+    return failure(
+      authorize(request, collectionName, "create")
+        ? "collection_not_found"
+        : "unauthorized",
+    );
+  const policy = resolveRecordPolicy(request.session, target);
+  if (!policy) return failure("unauthorized");
+  const { gate, filter } = policy;
+  const rule = {
+    sql: `(${gate.sql}) AND (${filter.sql})`,
+    bindings: [...gate.bindings, ...filter.bindings],
+  };
 
   let result: CreateRecordResult;
   if (target.kind === "auth") {
@@ -119,7 +133,7 @@ export async function listCollectionRecords(
         ? "collection_not_found"
         : "unauthorized",
     );
-  const rule = resolveReadPolicy(request.session, target);
+  const rule = resolveRecordPolicy(request.session, target);
   if (!rule) return failure("unauthorized");
 
   const result = await readCollectionRecords(request.db, target, page, rule);
@@ -144,7 +158,7 @@ export async function viewCollectionRecord(
         ? "collection_not_found"
         : "unauthorized",
     );
-  const rule = resolveReadPolicy(request.session, target);
+  const rule = resolveRecordPolicy(request.session, target);
   if (!rule) return failure("unauthorized");
 
   const result = await readCollectionRecord(request.db, target, id, rule);

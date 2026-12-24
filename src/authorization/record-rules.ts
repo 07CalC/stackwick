@@ -2,7 +2,7 @@ import { liveAdminSessions } from "../auth/admins";
 import type { RequestSession } from "../auth/request-session";
 import { liveSessionConditionsSql } from "../auth/sessions";
 import { isCatalogTableName } from "../schema/collection-definition";
-import { decodeReadRule } from "./read-rule-storage";
+import { decodeStoredRule } from "./rule-storage";
 
 export type RecordOperation = "list" | "view" | "create" | "update" | "delete";
 
@@ -11,21 +11,21 @@ export interface CompiledRecordRule {
   bindings: readonly (string | number | null)[];
 }
 
-export interface RecordReadPolicy {
+export interface RecordPolicy {
   gate: CompiledRecordRule;
   filter: CompiledRecordRule;
 }
 
 const allow: CompiledRecordRule = { sql: "1", bindings: [] };
 
-export function resolveReadPolicy(
+export function resolveRecordPolicy(
   session: RequestSession | null,
   target: { isSystem: boolean; rule: string | null },
-): RecordReadPolicy | null {
+): RecordPolicy | null {
   const admin = liveAdminPredicate(session);
   if (admin) return { gate: admin, filter: allow };
   if (target.isSystem || target.rule === null) return null;
-  const rule = decodeReadRule(target.rule);
+  const rule = decodeStoredRule(target.rule);
   const bindings = rule.bindings.map((binding) => {
     if (binding.kind === "literal") {
       const { value } = binding;
@@ -45,7 +45,7 @@ export function resolveReadPolicy(
           return 0;
       }
     }
-    throw new Error("Unsupported stored read rule binding");
+    throw new Error("Unsupported stored API rule binding");
   });
   let gate = allow;
   if (session) {
@@ -89,7 +89,7 @@ function liveAdminPredicate(
 export function compileRecordOperationRule({
   session,
 }: RecordRuleContext): RecordRuleDecision {
-  // Record mutations still require a live admin session.
+  // Update and delete still require a live admin session.
   const predicate = liveAdminPredicate(session);
   return predicate
     ? { allowed: true, predicate }

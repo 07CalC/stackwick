@@ -15,6 +15,7 @@ export async function bootstrapIsReady(
             AND json_array_length(fields) > 0 AND json_type(indexes) = 'array'
             AND (list_rule IS NULL OR json_type(list_rule) = 'object')
             AND (view_rule IS NULL OR json_type(view_rule) = 'object')
+            AND (create_rule IS NULL OR json_type(create_rule) = 'object')
             AND EXISTS (
               SELECT 1 FROM json_each(__collections.fields)
               WHERE json_extract(value, '$.name') = 'name'
