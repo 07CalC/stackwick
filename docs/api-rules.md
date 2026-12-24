@@ -1,6 +1,6 @@
 # API Rules v1: compiler specification
 
-This spec covers the planned rules language for collection records. Each collection has one rule per operation: `list`, `view`, `create`, `update`, and `delete`.
+This specification covers the rules language for collection records. Each collection has one rule per operation: `list`, `view`, `create`, `update`, and `delete`.
 
 ## Syntax
 
@@ -55,9 +55,9 @@ Inside `exists`, qualify lookup fields with the collection name. That name is in
 
 `empty(collection)` compiles to `NOT EXISTS` and is true when the named collection has zero rows, regardless of its API rules. It works in any operation and can check the target collection or another registered collection, including `__admins`. Internal tables such as `__collections`, `__migrations`, and `__sessions` are not collections. Neither `exists` nor `empty` can appear inside an `exists` predicate in v1.
 
-## First-admin policy
+## System admin policy
 
-The built-in `__admins.create` policy grants access to a live admin or permits first-admin setup when `empty(__admins)` is true and the operator's setup secret is valid. The secret check is outside the language. The compiler lowers `empty(__admins)` to `NOT EXISTS` on the system admin table. The same conditional insert checks emptiness and creates the account, so concurrent setup requests cannot both succeed. The API must prevent deletion of the last admin so normal operations cannot reopen setup.
+The seeded `__admins.create` source includes an `empty(__admins)` guard alongside the admin check, and the compiler lowers `empty(__admins)` to `NOT EXISTS` on the system admin table. System collection operations still require a live superuser session, however, and no first-admin setup endpoint or setup secret is active yet. The first-admin bootstrap rule remains deferred and migrations or seeding never create an admin account.
 
 ## Compilation and execution
 
@@ -78,6 +78,6 @@ The migration leaves every rule unset. The deployment script runs `bun run db:se
 
 To edit rules, include a `rules` object in an admin `PATCH /api/collections/:collection` alongside the usual schema revision, fields, and indexes. For each operation, omit its key to preserve the rule, send `null` to clear it, or send a source string to replace it. The Worker compiles the rule against the proposed catalog and commits it with the schema revision. Catalog responses expose rule source only.
 
-Snapshots carry language version and rule source. Imports recompile against the destination catalog; clients cannot submit compiled SQL. A snapshot with no rules preserves existing destination policies and defaults new collections to admin-only. Unsupported compiled versions fail closed and can be regenerated from source by an explicit migration.
+Version 2 schema snapshots carry application collection definitions only; they do not include API rules. Imports preserve existing destination policies and leave new collections with unset rules, which require a live superuser. Clients edit rule source only through `PATCH /api/collections/:collection`; compiled SQL and bindings never appear in catalog responses. Unsupported stored compiler versions fail closed and can be regenerated from source by an explicit migration.
 
 D1 evaluates the rule alongside live-session and schema-revision checks in the record query. Lists use the same predicate for items and totals, before pagination. Mutations apply the predicate in the statement that writes the row.

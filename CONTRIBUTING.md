@@ -6,7 +6,7 @@ Use Node.js `24.18.0` from `.node-version` and Bun `1.3.14` from `package.json`.
 
 1. Run `bun run wrangler whoami` to identify the signed-in Cloudflare account. For a user with multiple accounts, set `CLOUDFLARE_ACCOUNT_ID` to the intended account in your shell.
 2. Run `bun run wrangler d1 list` under that account and confirm the intended database name and ID. Copy `wrangler.jsonc` to the gitignored `wrangler.local.jsonc`, then set the `DB` binding's `database_name` and `database_id` in the copy.
-3. Run `bun run build:dashboard` to build the dashboard page. To deploy to that remote target explicitly, run `bun run wrangler d1 migrations apply DB --remote --config wrangler.local.jsonc`, then `bun run db:seed-system-rules --remote --config wrangler.local.jsonc`, and finally `bun run wrangler deploy --config wrangler.local.jsonc`. Check `/ready` and `/_/` on the returned Worker URL.
+3. Run `bun run build:dashboard` to build the dashboard assets. To deploy to that remote target explicitly, run `bun run wrangler d1 migrations apply DB --remote --config wrangler.local.jsonc`, then `bun run db:seed-system-rules --remote --config wrangler.local.jsonc`, and finally `bun run wrangler deploy --config wrangler.local.jsonc`. Check `/ready` and `/_/` on the returned Worker URL.
 
 Cloudflare Workers Builds uses the `deploy` script with the configuration provisioned by the button. The local development, check, and dry-run build commands use local resources.
 
@@ -25,6 +25,6 @@ Cloudflare Workers Builds uses the `deploy` script with the configuration provis
 | Pure schema validation, compilation, and authorization decisions | Focused unit tests with invalid as well as valid inputs |
 | HTTP, authentication, and persistence | Worker integration tests against locally simulated D1 using committed bootstrap migrations; don't mock D1 for a transaction test |
 | Cloudflare provisioning, concurrent schema applies, and actual deployment | Smoke tests against a disposable remote Worker and D1 instance; local success does not replace these |
-| Dashboard | Browser smoke test through the same API used by other clients |
+| Dashboard | Browser smoke test through the same API used by other clients against a local Worker with a seeded admin |
 
-Before the first implementation merge, add a root check for formatting, lint, strict TypeScript, tests, and a standalone Worker build. Add an import-boundary check when the feature modules exist. Before release, a clean Cloudflare account must pass the [remote gates](docs/v0.1.md#release-gates). These checks are requirements, not claims that GitHub branch protection or CI is already installed.
+The root check is `bun run check`: formatting/lint, strict TypeScript for the Worker and dashboard, local Worker tests including dashboard asset serving, the dashboard bundle build, and the standalone Worker dry-run build. Dashboard changes also need a browser pass through sign-in, records, schema, API rules, and snapshots at `/_/` against a locally seeded admin. Add an import-boundary check when feature modules need enforcement. Before release, a clean Cloudflare account must pass the [remote gates](docs/v0.1.md#release-gates). These checks are requirements, not claims that GitHub branch protection or CI is already installed.

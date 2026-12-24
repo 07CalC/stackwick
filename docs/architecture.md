@@ -1,6 +1,6 @@
 # Architecture
 
-Modular monolith. One deployable Worker, feature-first TypeScript modules, thin Hono routes, direct D1 SQL. The scaffold implements the Worker entry point and a read-only bootstrap check in `src/readiness/`. The remaining feature modules below describe the intended layout.
+Modular monolith. One deployable Worker, feature-first TypeScript modules, thin Hono routes, direct D1 SQL. Each module owns the boundary below; schema writes and authorization decisions stay in the Worker, not the dashboard.
 
 | Module | Owns | Does not own |
 | --- | --- | --- |
@@ -15,11 +15,11 @@ Modular monolith. One deployable Worker, feature-first TypeScript modules, thin 
 
 ## Collection API
 
-Every collection, whether base, auth, or system, uses one collection API and the same authorization model. Collection kind and access rules apply invariants and permissions through the target collection; they do not add separate routes or operations. Authorization evaluates the resolved session context, the requested operation, and the collection's policy. v0.1 uses a fixed admin-only rule placeholder. Protected invariants apply to every caller.
+Every collection, whether base, auth, or system, uses one collection API and the same authorization model. Collection kind and access rules apply invariants and permissions through the target collection; they do not add separate routes or operations. Authorization evaluates the resolved session context, the requested operation, and the collection's policy. System collection rules and schema invariants apply to every caller.
 
-Request middleware resolves the bearer token into a session context containing the auth collection and account record. The HTTP boundary extracts parameters, query values, and JSON, then maps typed record API results to responses. The record API applies authorization before running the catalog-scoped query. The authorization placeholder returns a SQL rule predicate, and the final record query includes that predicate so D1 evaluates the rule alongside the schema revision check. Future stored API rules compile to SQL when the rule is created and replace this placeholder predicate.
+Request middleware resolves the bearer token into a session context containing the auth collection and account record. The HTTP boundary extracts parameters, query values, and JSON, then maps typed record API results to responses. The record API resolves the session, operation, collection, and stored rule. Application rules compile to parameterized SQL predicates when saved; the record query carries that predicate alongside live-session and schema-revision checks so D1 evaluates the policy in the same statement as pagination or writes. Unset rules and system collections require a live superuser session. Live superusers bypass application rules.
 
-The shared collection record API dispatches auth account handling to the auth module, which owns email normalization, password verification, and private credential storage. Every collection, including `__admins`, uses the same live-admin placeholder rule and record write path. The applied catalog supplies the same response projection for account records and application records.
+The shared collection record API dispatches auth account handling to the auth module, which owns email normalization, password verification, and private credential storage. Every collection, including `__admins`, uses the same record read and write path and response projection. Changing an auth record's email or password requires a live superuser; its application fields still follow collection rules.
 
 Record listing and lookup use one read path for all collection kinds. After authorization, the catalog supplies the table and the fields eligible for the response. The query selects those fields and the built-in record columns, with the same rule predicate applied before pagination.
 
@@ -31,6 +31,6 @@ The local server runs the same Worker with simulated bindings. There is no separ
 
 Deployment bootstraps the system schema before admin login exists. The schema API reads fields and indexes from `__collections` and accepts structured changes. A schema import uses the same validation and SQL compiler to translate a JSON snapshot into supported changes against the destination catalog. The CLI delegates to the backend's schema implementation. Schema writes are explicit admin operations.
 
-The same-origin dashboard route, `/_/`, serves a static notice during the rebuild. The replacement will call the same HTTP API as other clients. See the [dashboard design direction](dashboard-design.md).
+The same-origin dashboard route, `/_/`, serves the React console bundled from `dashboard/` to `dashboard/build/`, with its scripts and styles routed from the same origin under a restrictive CSP. The dashboard keeps its bearer token only in React memory and calls the same HTTP API as other clients. It does not access D1, compile rules, or duplicate server validation and authorization. See the [dashboard design direction](dashboard-design.md).
 
 Each apply commits the D1 schema and catalog with its bookkeeping in `__migrations`. The catalog supplies schema exports. The ledger tracks applied revisions and lets the backend reject reused apply IDs.
