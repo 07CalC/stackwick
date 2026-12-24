@@ -159,6 +159,15 @@ legend {
 .sign-in .wordmark {
   margin-bottom: 1.75rem;
 }
+.sign-in-switch {
+  margin: 0.75rem 0 0;
+}
+.sign-in-switch button {
+  border-color: transparent;
+  background: transparent;
+  color: var(--accent);
+  padding: 0.2rem 0.35rem;
+}
 
 .workspace {
   display: grid;

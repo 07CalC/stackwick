@@ -54,40 +54,84 @@ function SignIn({
   notice: string;
   onSignIn: (token: string) => void;
 }) {
+  const [mode, setMode] = useState<"sign-in" | "first-admin">("sign-in");
   const [pending, setPending] = useState(false);
   const [error, setError] = useState("");
+  const firstAdmin = mode === "first-admin";
+
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (pending) return;
     const form = new FormData(event.currentTarget);
+    const email = String(form.get("email") ?? "");
+    const password = String(form.get("password") ?? "");
     setPending(true);
     setError("");
+    let createdAdmin = false;
     try {
+      if (firstAdmin) {
+        await requestApi()(`${adminPath}/records`, {
+          method: "POST",
+          body: { name: form.get("name"), email, password },
+        });
+        createdAdmin = true;
+      }
       const result = await requestApi()<{ token: string }>(
         `${adminPath}/auth-with-password`,
-        {
-          method: "POST",
-          body: { email: form.get("email"), password: form.get("password") },
-        },
+        { method: "POST", body: { email, password } },
       );
       onSignIn(result.token);
     } catch (failure) {
-      setError(
-        failure instanceof ApiError && failure.status === 401
-          ? "Email or password is incorrect."
-          : describeError(failure),
-      );
+      if (createdAdmin) {
+        setMode("sign-in");
+        setError("Admin created. Sign in with the new account.");
+      } else if (firstAdmin && failure instanceof ApiError) {
+        if (failure.status === 401) {
+          setError(
+            "The first admin already exists, or system rules have not been seeded.",
+          );
+        } else if (failure.status === 400) {
+          setError(
+            "Check the name, email, and password. Use a valid email and a password of at least 15 characters.",
+          );
+        } else {
+          setError(describeError(failure));
+        }
+      } else if (
+        !firstAdmin &&
+        failure instanceof ApiError &&
+        failure.status === 401
+      ) {
+        setError("Email or password is incorrect.");
+      } else {
+        setError(describeError(failure));
+      }
     } finally {
       setPending(false);
     }
   }
+
+  function switchMode() {
+    setMode(firstAdmin ? "sign-in" : "first-admin");
+    setError("");
+  }
+
   return (
     <main className="sign-in">
       <p className="wordmark">Stackwick</p>
-      <h1>Sign in</h1>
-      <p className="muted">Use your admin account to open this instance.</p>
+      <h1>{firstAdmin ? "Create first admin" : "Sign in"}</h1>
+      <p className="muted">
+        {firstAdmin
+          ? "Create the initial admin account. Setup closes once an admin exists."
+          : "Use your admin account to open this instance."}
+      </p>
       {notice && <p role="status">{notice}</p>}
       <form onSubmit={submit}>
+        {firstAdmin && (
+          <label>
+            Name <input name="name" type="text" autoComplete="name" required />
+          </label>
+        )}
         <label>
           Email{" "}
           <input name="email" type="email" autoComplete="username" required />
@@ -97,7 +141,7 @@ function SignIn({
           <input
             name="password"
             type="password"
-            autoComplete="current-password"
+            autoComplete={firstAdmin ? "new-password" : "current-password"}
             required
           />
         </label>
@@ -107,9 +151,20 @@ function SignIn({
           </p>
         )}
         <button className="primary" type="submit" disabled={pending}>
-          {pending ? "Signing in…" : "Sign in"}
+          {pending
+            ? firstAdmin
+              ? "Creating admin…"
+              : "Signing in…"
+            : firstAdmin
+              ? "Create admin"
+              : "Sign in"}
         </button>
       </form>
+      <p className="sign-in-switch">
+        <button type="button" onClick={switchMode} disabled={pending}>
+          {firstAdmin ? "Sign in instead" : "Create first admin"}
+        </button>
+      </p>
     </main>
   );
 }

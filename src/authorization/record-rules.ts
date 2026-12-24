@@ -20,11 +20,26 @@ const allow: CompiledRecordRule = { sql: "1", bindings: [] };
 
 export function resolveRecordPolicy(
   session: RequestSession | null,
-  target: { isSystem: boolean; rule: string | null },
+  target: {
+    name: string;
+    kind: "base" | "auth";
+    isSystem: boolean;
+    rule: string | null;
+  },
+  operation: RecordOperation,
 ): RecordPolicy | null {
   const admin = liveAdminPredicate(session);
   if (admin) return { gate: admin, filter: allow };
-  if (target.isSystem || target.rule === null) return null;
+  // The seeded __admins.create rule guards first-admin setup with empty(__admins).
+  // Evaluating it in the insert statement keeps setup atomic; every other
+  // system operation still requires a live superuser.
+  const firstAdminSetup =
+    operation === "create" &&
+    target.isSystem &&
+    target.name === "__admins" &&
+    target.kind === "auth";
+  if ((target.isSystem && !firstAdminSetup) || target.rule === null)
+    return null;
   const rule = decodeStoredRule(target.rule);
   const bindings = rule.bindings.map((binding) => {
     if (binding.kind === "literal") {

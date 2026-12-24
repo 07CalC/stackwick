@@ -40,6 +40,7 @@ export type RecordApiError =
   | "create_conflict"
   | "update_conflict"
   | "schema_conflict"
+  | "last_admin"
   | "unauthorized";
 
 export type RecordApiResult<T> =
@@ -68,7 +69,7 @@ export async function createCollectionRecord(
     "create",
   );
   if (!target) return failure(missingCollection(request.session));
-  const policy = resolveRecordPolicy(request.session, target);
+  const policy = resolveRecordPolicy(request.session, target, "create");
   if (!policy) return failure("unauthorized");
   const { gate, filter } = policy;
   const rule = {
@@ -109,7 +110,7 @@ export async function listCollectionRecords(
     "list",
   );
   if (!target) return failure(missingCollection(request.session));
-  const rule = resolveRecordPolicy(request.session, target);
+  const rule = resolveRecordPolicy(request.session, target, "list");
   if (!rule) return failure("unauthorized");
 
   const result = await readCollectionRecords(request.db, target, page, rule);
@@ -129,7 +130,7 @@ export async function viewCollectionRecord(
     "view",
   );
   if (!target) return failure(missingCollection(request.session));
-  const rule = resolveRecordPolicy(request.session, target);
+  const rule = resolveRecordPolicy(request.session, target, "view");
   if (!rule) return failure("unauthorized");
 
   const result = await readCollectionRecord(request.db, target, id, rule);
@@ -151,7 +152,7 @@ export async function updateCollectionRecord(
     "update",
   );
   if (!target) return failure(missingCollection(request.session));
-  const rule = resolveRecordPolicy(request.session, target);
+  const rule = resolveRecordPolicy(request.session, target, "update");
   if (!rule) return failure("unauthorized");
 
   let result: UpdateRecordResult;
@@ -195,7 +196,7 @@ export async function deleteCollectionRecord(
     "delete",
   );
   if (!target) return failure(missingCollection(request.session));
-  const rule = resolveRecordPolicy(request.session, target);
+  const rule = resolveRecordPolicy(request.session, target, "delete");
   if (!rule) return failure("unauthorized");
 
   const result: DeleteRecordResult = await deleteRecord(
@@ -213,6 +214,8 @@ export async function deleteCollectionRecord(
       return failure("record_not_found");
     case "conflict":
       return failure("schema_conflict");
+    case "last_admin":
+      return failure("last_admin");
     case "unauthorized":
       return failure("unauthorized");
   }

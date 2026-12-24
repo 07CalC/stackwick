@@ -17,12 +17,13 @@ import {
 type BaseRecord = RecordColumns & Record<string, unknown>;
 type RecordWriteFailure = "missing" | "invalid" | "unauthorized" | "conflict";
 type RecordTargetFailure = "record_missing" | "unauthorized" | "conflict";
+type DeleteRecordFailure = RecordTargetFailure | "last_admin";
 export type CreateRecordResult =
   { status: "created"; record: BaseRecord } | { status: RecordWriteFailure };
 export type UpdateRecordResult =
   | { status: "updated"; record: BaseRecord }
   | { status: RecordWriteFailure | "record_missing" };
-export type DeleteRecordResult = "deleted" | "missing" | RecordTargetFailure;
+export type DeleteRecordResult = "deleted" | "missing" | DeleteRecordFailure;
 
 const builtIns = ["id", "created_at", "updated_at"];
 
@@ -206,20 +207,45 @@ export async function deleteCollectionRecord(
   { gate, filter }: RecordPolicy,
 ): Promise<DeleteRecordResult> {
   const { name: table, revision } = target;
-  const result = await writeRecordById<{ id: string }>(
-    db,
+  const protectLastAdmin = target.isSystem && target.name === "__admins";
+  // Keep the emptiness check inside the delete so two admins cannot race.
+  const adminGuard = protectLastAdmin
+    ? `AND (SELECT count(*) FROM "__admins") > 1`
+    : "";
+  const stateSql = protectLastAdmin
+    ? `SELECT ${currentSchemaRevisionSql} AS revision, (${gate.sql}) AS authorized,
+        (SELECT count(*) FROM "__admins") AS admins,
+        EXISTS (SELECT 1 FROM "__admins" WHERE id = ?) AS present`
+    : `SELECT ${currentSchemaRevisionSql} AS revision, (${gate.sql}) AS authorized`;
+  const stateBindings = protectLastAdmin
+    ? [...gate.bindings, id]
+    : gate.bindings;
+  const [write, state] = await db.batch([
     db
       .prepare(`
         DELETE FROM "${table}" AS rule_record
         WHERE rule_record.id = ? AND ${currentSchemaRevisionSql} = ?
-          AND (${gate.sql}) AND (${filter.sql})
+          AND (${gate.sql}) AND (${filter.sql}) ${adminGuard}
         RETURNING id
       `)
       .bind(id, revision, ...gate.bindings, ...filter.bindings),
-    revision,
-    gate,
-  );
-  return typeof result === "string" ? result : "deleted";
+    db.prepare(stateSql).bind(...stateBindings),
+  ]);
+  const [row] = write.results as { id: string }[];
+  if (row) return "deleted";
+
+  const [current] = state.results as {
+    revision: string;
+    authorized: number;
+    admins?: number;
+    present?: number;
+  }[];
+  if (!current) throw new Error("Record delete state is unavailable");
+  if (!current.authorized) return "unauthorized";
+  if (current.revision !== revision) return "conflict";
+  if (protectLastAdmin && current.present && (current.admins ?? 0) <= 1)
+    return "last_admin";
+  return "record_missing";
 }
 
 async function writeRecordById<Row extends { id: string }>(

@@ -345,6 +345,126 @@ test("saved rules scope record operations and pagination totals to the owner", a
   );
 });
 
+test("the first admin can be created while __admins is empty and the last admin cannot be deleted", async (t) => {
+  const persist = await mkdtemp(join(tmpdir(), "stackwick-first-admin-"));
+  t.after(() => rm(persist, { recursive: true, force: true }));
+  await applyLocalMigrations(persist);
+  await run(process.execPath, [
+    "scripts/seed-system-rules.mjs",
+    "--local",
+    "--persist-to",
+    persist,
+  ]);
+  const worker = await startLocalWorker(persist);
+  t.after(() => worker.dispose());
+  const origin = await worker.url;
+  const firstPassword = randomBytes(24).toString("base64url");
+  const secondPassword = randomBytes(24).toString("base64url");
+  const post = (path, body, token, method = "POST") =>
+    worker.fetch(new URL(path, origin), {
+      method,
+      headers: {
+        "Content-Type": "application/json",
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    });
+  const createAdmin = (body, token) =>
+    post("/api/collections/__admins/records", body, token);
+
+  assert.equal((await createAdmin({ name: "First Admin" })).status, 400);
+  assert.equal(
+    (
+      await createAdmin({
+        name: "First Admin",
+        email: "first@example.test",
+        password: "short",
+      })
+    ).status,
+    400,
+  );
+
+  const contenders = [
+    {
+      name: "First Admin",
+      email: "first@example.test",
+      password: firstPassword,
+    },
+    {
+      name: "Other Admin",
+      email: "other@example.test",
+      password: firstPassword,
+    },
+  ];
+  const created = await Promise.all(
+    contenders.map((body) => createAdmin(body)),
+  );
+  assert.deepEqual(
+    created.map((response) => response.status).sort(),
+    [201, 401],
+  );
+  const winner = created.find((response) => response.status === 201);
+  const winnerRecord = await winner.json();
+  assert.deepEqual(Object.keys(winnerRecord).sort(), [
+    "created_at",
+    "id",
+    "name",
+    "updated_at",
+  ]);
+  assert.match(winnerRecord.id, /^[a-f0-9-]{36}$/);
+  const first = contenders[created.indexOf(winner)] ?? contenders[0];
+  const loser = created.find((response) => response.status === 401);
+  assert.equal(loser.headers.get("WWW-Authenticate"), "Bearer");
+  assert.deepEqual(await loser.json(), { error: "unauthorized" });
+
+  const closed = await createAdmin({
+    name: "Late Admin",
+    email: "late@example.test",
+    password: secondPassword,
+  });
+  assert.equal(closed.status, 401);
+  assert.deepEqual(await closed.json(), { error: "unauthorized" });
+
+  const login = await post("/api/collections/__admins/auth-with-password", {
+    email: first.email,
+    password: first.password,
+  });
+  assert.equal(login.status, 200);
+  const { token } = await login.json();
+  const second = await createAdmin(
+    {
+      name: "Second Admin",
+      email: "second@example.test",
+      password: secondPassword,
+    },
+    token,
+  );
+  assert.equal(second.status, 201);
+  const secondRecord = await second.json();
+
+  const deletedSecond = await post(
+    `/api/collections/__admins/records/${secondRecord.id}`,
+    undefined,
+    token,
+    "DELETE",
+  );
+  assert.equal(deletedSecond.status, 204);
+
+  const deletedLast = await post(
+    `/api/collections/__admins/records/${winnerRecord.id}`,
+    undefined,
+    token,
+    "DELETE",
+  );
+  assert.equal(deletedLast.status, 409);
+  assert.deepEqual(await deletedLast.json(), { error: "last_admin" });
+  assert.equal(
+    (await post("/api/collections/__admins/auth/me", undefined, token, "GET"))
+      .status,
+    200,
+  );
+});
+
 test("collection record creation requires a live admin session for every collection", async (t) => {
   const persist = await mkdtemp(join(tmpdir(), "stackwick-create-"));
   t.after(() => rm(persist, { recursive: true, force: true }));

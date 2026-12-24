@@ -62,6 +62,7 @@ const errorStatus: Record<RecordApiError, 400 | 401 | 404 | 409> = {
   create_conflict: 409,
   update_conflict: 409,
   schema_conflict: 409,
+  last_admin: 409,
   unauthorized: 401,
 };
 

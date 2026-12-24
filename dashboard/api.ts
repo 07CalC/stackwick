@@ -121,6 +121,9 @@ export function describeError(error: unknown): string {
     const message = error.message.replace(/\s*\(offset \d+\)$/, "");
     return `${error.code} at offset ${error.offset ?? 0}: ${message}`;
   }
+  if (error.code === "last_admin") {
+    return "The last admin cannot be deleted. Add another admin first.";
+  }
   if (error.status === 409) {
     return `${error.code} (${error.status}): Refresh the catalog and retry against the latest revision.`;
   }
