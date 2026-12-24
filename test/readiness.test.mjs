@@ -36,12 +36,40 @@ async function seedAdmin(persist, { email, password, name }) {
   return { id, created_at: now, updated_at: now, email, name };
 }
 
-function startLocalWorker(persist = false, bindings = {}) {
-  return unstable_startWorker({
+async function startLocalWorker(persist = false, bindings = {}) {
+  const worker = await unstable_startWorker({
     config: "wrangler.jsonc",
     bindings,
     dev: { persist, server: { port: 0 }, inspector: { port: 0 } },
   });
+  return {
+    url: worker.url,
+    dispose: () => worker.dispose(),
+    async fetch(...args) {
+      const response = await worker.fetch(...args);
+      return {
+        status: response.status,
+        headers: response.headers,
+        text: () => response.text(),
+        envelope: () => response.json(),
+        async json() {
+          const envelope = await response.json();
+          assert.deepEqual(Object.keys(envelope).sort(), ["data", "error"]);
+          assert.equal(envelope.error, null);
+          return envelope.data;
+        },
+      };
+    },
+  };
+}
+
+async function assertError(response, code) {
+  const envelope = await response.envelope();
+  assert.deepEqual(Object.keys(envelope).sort(), ["data", "error"]);
+  assert.equal(envelope.data, null);
+  assert.equal(envelope.error.code, code);
+  assert.equal(typeof envelope.error.message, "string");
+  return envelope.error;
 }
 
 function applyLocalMigrations(persist, config = "wrangler.jsonc") {
@@ -113,6 +141,40 @@ test("liveness succeeds before D1 bootstrap", async (t) => {
 
   const readiness = await worker.fetch(new URL("/ready", origin));
   assert.equal(readiness.status, 503);
+});
+
+test("transport, authorization, and service failures share the API envelope", async (t) => {
+  const worker = await startLocalWorker();
+  t.after(() => worker.dispose());
+  const origin = await worker.url;
+  const login = "/api/collections/__admins/auth-with-password";
+  for (const [path, body, status, code] of [
+    [login, "{", 400, "invalid_json"],
+    [login, "x".repeat(8193), 413, "payload_too_large"],
+    [
+      "/api/collections/notes/records?perPage=101",
+      undefined,
+      400,
+      "invalid_pagination",
+    ],
+    ["/api/collections", undefined, 401, "unauthorized"],
+    ["/api/unknown", undefined, 404, "not_found"],
+    ["/api/collections/notes/records", undefined, 503, "list_unavailable"],
+  ]) {
+    const response = await worker.fetch(
+      new URL(path, origin),
+      body === undefined
+        ? undefined
+        : {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body,
+          },
+    );
+    assert.equal(response.status, status);
+    assert.equal(response.headers.get("Cache-Control"), "no-store");
+    await assertError(response, code);
+  }
 });
 
 test("the Worker serves the dashboard and its same-origin assets", async (t) => {
@@ -358,13 +420,13 @@ test("saved rules scope record operations and pagination totals to the owner", a
   assert.equal((await unchanged.json()).title, "edited");
   assert.equal((await update(bob.note, { title: "intruder" })).status, 404);
   assert.equal((await remove(bob.note)).status, 404);
-  assert.equal((await remove(alice.note)).status, 204);
+  assert.equal((await remove(alice.note)).status, 200);
   assert.equal((await remove(alice.note)).status, 404);
   assert.equal(
     (await update(bob.note, { title: "blocked" }, token)).status,
     200,
   );
-  assert.equal((await remove(bob.note, token)).status, 204);
+  assert.equal((await remove(bob.note, token)).status, 200);
   const accountPath = `/users/records/${alice.id}`;
   assert.equal(
     (
@@ -420,16 +482,24 @@ test("the first admin can be created while __admins is empty and the last admin 
     post("/api/collections/__admins/records", body, token);
 
   assert.equal((await createAdmin({ name: "First Admin" })).status, 400);
-  assert.equal(
-    (
-      await createAdmin({
-        name: "First Admin",
-        email: "first@example.test",
-        password: "short",
-      })
-    ).status,
-    400,
-  );
+  const shortPassword = await createAdmin({
+    name: "First Admin",
+    email: "first@example.test",
+    password: "short",
+  });
+  assert.equal(shortPassword.status, 400);
+  assert.deepEqual(await shortPassword.envelope(), {
+    data: null,
+    error: {
+      code: "invalid_credentials",
+      message: "Check the account credentials.",
+      details: {
+        field: "password",
+        code: "min_length",
+        message: "Must be at least 6 characters.",
+      },
+    },
+  });
   const valid = {
     name: "First Admin",
     email: "first@example.test",
@@ -445,7 +515,7 @@ test("the first admin can be created while __admins is empty and the last admin 
   ]) {
     const response = await createAdmin(body);
     assert.equal(response.status, 400);
-    assert.deepEqual(await response.json(), { error });
+    await assertError(response, error);
   }
 
   const contenders = [
@@ -479,7 +549,7 @@ test("the first admin can be created while __admins is empty and the last admin 
   const first = contenders[created.indexOf(winner)] ?? contenders[0];
   const loser = created.find((response) => response.status === 401);
   assert.equal(loser.headers.get("WWW-Authenticate"), "Bearer");
-  assert.deepEqual(await loser.json(), { error: "unauthorized" });
+  await assertError(loser, "unauthorized");
 
   const closed = await createAdmin({
     name: "Late Admin",
@@ -487,7 +557,7 @@ test("the first admin can be created while __admins is empty and the last admin 
     password: secondPassword,
   });
   assert.equal(closed.status, 401);
-  assert.deepEqual(await closed.json(), { error: "unauthorized" });
+  await assertError(closed, "unauthorized");
 
   const login = await post("/api/collections/__admins/auth-with-password", {
     email: first.email,
@@ -522,7 +592,14 @@ test("the first admin can be created while __admins is empty and the last admin 
     "PATCH",
   );
   assert.equal(invalidRename.status, 400);
-  assert.deepEqual(await invalidRename.json(), { error: "invalid_record" });
+  assert.deepEqual(
+    (await assertError(invalidRename, "invalid_record")).details,
+    {
+      field: "name",
+      code: "max_length",
+      message: "Must be at most 120 characters.",
+    },
+  );
 
   const deletedSecond = await post(
     `/api/collections/__admins/records/${secondRecord.id}`,
@@ -530,7 +607,7 @@ test("the first admin can be created while __admins is empty and the last admin 
     token,
     "DELETE",
   );
-  assert.equal(deletedSecond.status, 204);
+  assert.equal(deletedSecond.status, 200);
 
   const deletedLast = await post(
     `/api/collections/__admins/records/${winnerRecord.id}`,
@@ -539,7 +616,7 @@ test("the first admin can be created while __admins is empty and the last admin 
     "DELETE",
   );
   assert.equal(deletedLast.status, 409);
-  assert.deepEqual(await deletedLast.json(), { error: "last_admin" });
+  await assertError(deletedLast, "last_admin");
   assert.equal(
     (await post("/api/collections/__admins/auth/me", undefined, token, "GET"))
       .status,
@@ -623,20 +700,18 @@ test("collection record creation requires a live admin session for every collect
       token,
     );
     assert.equal(missingName.status, 400);
-    assert.deepEqual(await missingName.json(), { error: "invalid_record" });
+    await assertError(missingName, "invalid_record");
 
     const invalidCredentials = await create(
       { ...added, email: "not-an-email" },
       token,
     );
     assert.equal(invalidCredentials.status, 400);
-    assert.deepEqual(await invalidCredentials.json(), {
-      error: "invalid_credentials",
-    });
+    await assertError(invalidCredentials, "invalid_credentials");
 
     const conflict = await create({ ...added, name: "Duplicate Admin" }, token);
     assert.equal(conflict.status, 409);
-    assert.deepEqual(await conflict.json(), { error: "create_conflict" });
+    await assertError(conflict, "create_conflict");
 
     const addedLogin = await post(`${admins}/auth-with-password`, {
       email: added.email,
@@ -738,8 +813,8 @@ test("admin me returns the session's public record and respects logout", async (
 
   assert.equal((await post("auth/logout", invalidToken)).status, 401);
   const logout = await post("auth/logout", first.token);
-  assert.equal(logout.status, 204);
-  assert.equal(await logout.text(), "");
+  assert.equal(logout.status, 200);
+  assert.deepEqual(await logout.envelope(), { data: null, error: null });
   assert.equal((await post("auth/logout", first.token)).status, 401);
   assert.equal((await me(first.token)).status, 401);
   assert.deepEqual(await (await me(second.token)).json(), record);
@@ -1112,9 +1187,7 @@ test("an admin can create a base record using its applied field definitions", as
       indexes: adminSchema.indexes,
     });
     assert.equal(systemSave.status, 400);
-    assert.deepEqual(await systemSave.json(), {
-      error: "invalid_collection",
-    });
+    await assertError(systemSave, "invalid_collection");
     assert.deepEqual(await readSchema("__admins"), {
       revision,
       collection: adminSchema,
@@ -1159,12 +1232,10 @@ test("an admin can create a base record using its applied field definitions", as
 
       const missing = await view("notes", "missing");
       assert.equal(missing.status, 404);
-      assert.deepEqual(await missing.json(), { error: "record_not_found" });
+      await assertError(missing, "record_not_found");
       const unknownCollection = await view("missing", record.id);
       assert.equal(unknownCollection.status, 404);
-      assert.deepEqual(await unknownCollection.json(), {
-        error: "collection_not_found",
-      });
+      await assertError(unknownCollection, "collection_not_found");
     });
 
     const { collection: nextSchema, revision: nextRevision } =
@@ -1218,7 +1289,7 @@ test("an admin can create a base record using its applied field definitions", as
       }
       const missing = await update({ done: false }, { id: "missing" });
       assert.equal(missing.status, 404);
-      assert.deepEqual(await missing.json(), { error: "record_not_found" });
+      await assertError(missing, "record_not_found");
 
       assert.equal(
         (await create({ title: "Other note", done: false })).status,
@@ -1246,12 +1317,12 @@ test("an admin can create a base record using its applied field definitions", as
         remove("notes", id),
         remove("notes", id),
       ]);
-      assert.deepEqual(results.map(({ status }) => status).sort(), [204, 404]);
-      const deleted = results.find(({ status }) => status === 204);
+      assert.deepEqual(results.map(({ status }) => status).sort(), [200, 404]);
+      const deleted = results.find(({ status }) => status === 200);
       assert.equal(deleted.headers.get("Cache-Control"), "no-store");
-      assert.equal(await deleted.text(), "");
+      assert.deepEqual(await deleted.envelope(), { data: null, error: null });
       const repeated = results.find(({ status }) => status === 404);
-      assert.deepEqual(await repeated.json(), { error: "record_not_found" });
+      await assertError(repeated, "record_not_found");
       assert.equal((await list("notes", token, `/${id}`)).status, 404);
 
       const denied = await remove("notes", record.id, invalidToken);
@@ -1260,9 +1331,7 @@ test("an admin can create a base record using its applied field definitions", as
       const adminId = adminPage.items[0].id;
       const missingAdmin = await remove("__admins", "missing");
       assert.equal(missingAdmin.status, 404);
-      assert.deepEqual(await missingAdmin.json(), {
-        error: "record_not_found",
-      });
+      await assertError(missingAdmin, "record_not_found");
       assert.equal((await list("__admins", token, `/${adminId}`)).status, 200);
 
       const remaining = await (await list("notes")).json();
@@ -1392,9 +1461,7 @@ test("an admin can provision accounts in ordinary auth collections", async (t) =
       token,
     );
     assert.equal(invalidNewPassword.status, 400);
-    assert.deepEqual(await invalidNewPassword.json(), {
-      error: "invalid_credentials",
-    });
+    await assertError(invalidNewPassword, "invalid_credentials");
     const longEmail = "longer-member@example.test";
     const invalidEmail = await post(
       "/members/records",
@@ -1402,9 +1469,7 @@ test("an admin can provision accounts in ordinary auth collections", async (t) =
       token,
     );
     assert.equal(invalidEmail.status, 400);
-    assert.deepEqual(await invalidEmail.json(), {
-      error: "invalid_credentials",
-    });
+    await assertError(invalidEmail, "invalid_credentials");
     const invalidEmailChange = await worker.fetch(
       new URL(`/api/collections/members/records/${member.id}`, origin),
       {
@@ -1417,9 +1482,7 @@ test("an admin can provision accounts in ordinary auth collections", async (t) =
       },
     );
     assert.equal(invalidEmailChange.status, 400);
-    assert.deepEqual(await invalidEmailChange.json(), {
-      error: "invalid_record",
-    });
+    await assertError(invalidEmailChange, "invalid_record");
     assert.match(member.id, /^[a-f0-9-]{36}$/);
     assert.ok(Number.isFinite(Date.parse(member.created_at)));
     assert.deepEqual(member, {
@@ -1519,18 +1582,21 @@ test("an admin can provision accounts in ordinary auth collections", async (t) =
         }
         const rejected = await signIn("partners", password);
         assert.equal(rejected.status, 401);
-        assert.deepEqual(await rejected.json(), {
-          error: "invalid_credentials",
-        });
+        const rejectedError = await assertError(
+          rejected,
+          "invalid_credentials",
+        );
+        assert.equal(rejectedError.details, undefined);
         const unknown = await signIn(
           "members",
           password,
           "unknown@example.test",
         );
         assert.equal(unknown.status, 401);
-        assert.deepEqual(await unknown.json(), {
-          error: "invalid_credentials",
-        });
+        assert.deepEqual(
+          await assertError(unknown, "invalid_credentials"),
+          rejectedError,
+        );
         assert.equal((await signIn("missing", password)).status, 404);
         assert.equal((await signIn("members", "short")).status, 401);
       },
@@ -1567,7 +1633,7 @@ test("an admin can provision accounts in ordinary auth collections", async (t) =
         assert.deepEqual(await account.json(), member);
         const missing = await get(`/${partner.id}`);
         assert.equal(missing.status, 404);
-        assert.deepEqual(await missing.json(), { error: "record_not_found" });
+        await assertError(missing, "record_not_found");
         assert.equal((await get("", accountTokens.get("members"))).status, 401);
         assert.equal(
           (await get(`/${member.id}`, accountTokens.get("members"))).status,
@@ -1604,9 +1670,7 @@ test("an admin can provision accounts in ordinary auth collections", async (t) =
         }
         const missing = await me("missing", accountTokens.get("members"));
         assert.equal(missing.status, 404);
-        assert.deepEqual(await missing.json(), {
-          error: "collection_not_found",
-        });
+        await assertError(missing, "collection_not_found");
       },
     );
 
@@ -1634,11 +1698,11 @@ test("an admin can provision accounts in ordinary auth collections", async (t) =
         ]);
         assert.deepEqual(
           responses.map(({ status }) => status).sort(),
-          [204, 401],
+          [200, 401],
         );
-        const revoked = responses.find(({ status }) => status === 204);
+        const revoked = responses.find(({ status }) => status === 200);
         assert.equal(revoked.headers.get("Cache-Control"), "no-store");
-        assert.equal(await revoked.text(), "");
+        assert.deepEqual(await revoked.envelope(), { data: null, error: null });
         assert.equal((await me("members", current)).status, 401);
         assert.equal((await logout("partners", other.token)).status, 401);
         assert.equal((await logout("members", token)).status, 401);
@@ -1682,9 +1746,7 @@ test("an admin can provision accounts in ordinary auth collections", async (t) =
         await post("/contacts/auth/logout", undefined, ordinaryToken),
       ]) {
         assert.equal(response.status, 404);
-        assert.deepEqual(await response.json(), {
-          error: "collection_not_found",
-        });
+        await assertError(response, "collection_not_found");
       }
     });
   } finally {
@@ -2115,9 +2177,7 @@ test("managed catalog fields protect storage columns and drop removed applicatio
         token,
       );
       assert.equal(response.status, 400);
-      assert.deepEqual(await response.json(), {
-        error: "invalid_collection",
-      });
+      await assertError(response, "invalid_collection");
     }
 
     const saveRule = await send(
@@ -2148,7 +2208,10 @@ test("managed catalog fields protect storage columns and drop removed applicatio
       token,
     );
     assert.equal(blocked.status, 400);
-    assert.equal((await blocked.json()).error, "invalid_rule");
+    assert.equal(
+      typeof (await assertError(blocked, "invalid_rule")).offset,
+      "number",
+    );
     const dropObsolete = await send(
       "PATCH",
       "/api/collections/notes",
@@ -2310,9 +2373,7 @@ test("managed catalog fields protect storage columns and drop removed applicatio
         token,
       );
       assert.equal(response.status, 400);
-      assert.deepEqual(await response.json(), {
-        error: "invalid_collection",
-      });
+      await assertError(response, "invalid_collection");
     }
     assert.equal(
       (
@@ -2819,7 +2880,7 @@ test("an admin updates and deletes every collection's records through one API", 
     ]) {
       const response = await send("PATCH", memberPath, invalid, token);
       assert.equal(response.status, 400);
-      assert.deepEqual(await response.json(), { error: "invalid_record" });
+      await assertError(response, "invalid_record");
     }
 
     const updatedResponse = await send(
@@ -2886,7 +2947,7 @@ test("an admin updates and deletes every collection's records through one API", 
       token,
     );
     assert.equal(conflict.status, 409);
-    assert.deepEqual(await conflict.json(), { error: "update_conflict" });
+    await assertError(conflict, "update_conflict");
 
     const missingMember = await send(
       "PATCH",
@@ -2895,9 +2956,7 @@ test("an admin updates and deletes every collection's records through one API", 
       token,
     );
     assert.equal(missingMember.status, 404);
-    assert.deepEqual(await missingMember.json(), {
-      error: "record_not_found",
-    });
+    await assertError(missingMember, "record_not_found");
     const missingCollection = await send(
       "PATCH",
       "/api/collections/missing/records/anything",
@@ -2905,9 +2964,7 @@ test("an admin updates and deletes every collection's records through one API", 
       token,
     );
     assert.equal(missingCollection.status, 404);
-    assert.deepEqual(await missingCollection.json(), {
-      error: "collection_not_found",
-    });
+    await assertError(missingCollection, "collection_not_found");
 
     const secondAdminResponse = await send(
       "POST",
@@ -2964,8 +3021,11 @@ test("an admin updates and deletes every collection's records through one API", 
       undefined,
       token,
     );
-    assert.equal(deletedMember.status, 204);
-    assert.equal(await deletedMember.text(), "");
+    assert.equal(deletedMember.status, 200);
+    assert.deepEqual(await deletedMember.envelope(), {
+      data: null,
+      error: null,
+    });
     const repeatedDelete = await send(
       "DELETE",
       `/api/collections/members/records/${otherMember.id}`,
@@ -2973,9 +3033,7 @@ test("an admin updates and deletes every collection's records through one API", 
       token,
     );
     assert.equal(repeatedDelete.status, 404);
-    assert.deepEqual(await repeatedDelete.json(), {
-      error: "record_not_found",
-    });
+    await assertError(repeatedDelete, "record_not_found");
     assert.equal(
       (
         await send(
@@ -2999,7 +3057,7 @@ test("an admin updates and deletes every collection's records through one API", 
       undefined,
       token,
     );
-    assert.equal(deletedAdmin.status, 204);
+    assert.equal(deletedAdmin.status, 200);
     assert.equal(
       (
         await send(
@@ -3023,9 +3081,7 @@ test("an admin updates and deletes every collection's records through one API", 
       token,
     );
     assert.equal(missingAdmin.status, 404);
-    assert.deepEqual(await missingAdmin.json(), {
-      error: "record_not_found",
-    });
+    await assertError(missingAdmin, "record_not_found");
   } finally {
     await worker.dispose();
   }
@@ -3058,20 +3114,21 @@ test("readiness requires an explicitly bootstrapped D1 database", async (t) => {
   const persist = await mkdtemp(join(tmpdir(), "stackwick-d1-"));
   t.after(() => rm(persist, { recursive: true, force: true }));
 
-  async function checkReadiness(status, body) {
+  async function checkReadiness(status, ready) {
     const worker = await startLocalWorker(persist);
     try {
       const response = await worker.fetch(new URL("/ready", await worker.url));
       assert.equal(response.status, status);
-      assert.deepEqual(await response.json(), body);
+      if (ready) assert.deepEqual(await response.json(), { ready: true });
+      else await assertError(response, "not_ready");
     } finally {
       await worker.dispose();
     }
   }
 
-  await checkReadiness(503, { ready: false });
+  await checkReadiness(503, false);
   await applyLocalMigrations(persist);
-  await checkReadiness(200, { ready: true });
+  await checkReadiness(200, true);
 });
 
 test("upgrading an existing bootstrap installs the current catalog, sessions, and ledger", async (t) => {

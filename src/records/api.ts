@@ -10,6 +10,7 @@ import {
 } from "../authorization/record-rules";
 import { readRecordCollectionWithRule } from "../collections/catalog";
 import type { CollectionSchemaDatabase } from "../schema/apply-collection";
+import type { InputIssue } from "../validation";
 import type { RecordPage } from "./pagination";
 import type { RecordColumns } from "./projection";
 import {
@@ -46,12 +47,15 @@ export type RecordApiError =
 export type RecordApiResult<T> =
   | { status: "ok"; value: T; created?: boolean }
   | { status: "deleted" }
-  | { status: "error"; error: RecordApiError };
+  | { status: "error"; error: RecordApiError; details?: InputIssue };
 
 export type CollectionRecord = RecordColumns & Record<string, unknown>;
 
-function failure<T>(error: RecordApiError): RecordApiResult<T> {
-  return { status: "error", error };
+function failure<T>(
+  error: RecordApiError,
+  details?: InputIssue,
+): RecordApiResult<T> {
+  return { status: "error", error, details };
 }
 
 function missingCollection(session: RequestSession | null): RecordApiError {
@@ -80,8 +84,8 @@ export async function createCollectionRecord(
   let result: CreateRecordResult;
   if (target.kind === "auth") {
     const input = parseAccountCreateInput(body, target.catalogFields);
-    if (!input) return failure("invalid_credentials");
-    result = await createAuthAccount(request.db, target, input, rule);
+    if ("issue" in input) return failure("invalid_credentials", input.issue);
+    result = await createAuthAccount(request.db, target, input.value, rule);
   } else {
     result = await createBaseRecord(request.db, target, body, rule);
   }
@@ -91,7 +95,7 @@ export async function createCollectionRecord(
     case "missing":
       return failure("collection_not_found");
     case "invalid":
-      return failure("invalid_record");
+      return failure("invalid_record", result.issue);
     case "conflict":
       return failure("create_conflict");
     case "unauthorized":
@@ -157,15 +161,16 @@ export async function updateCollectionRecord(
 
   let result: UpdateRecordResult;
   if (target.kind === "auth") {
-    const input = parseAccountUpdateInput(body, target.catalogFields);
-    if (!input) return failure("invalid_record");
     if (
-      (input.credentials.email !== undefined ||
-        input.credentials.password !== undefined) &&
+      typeof body === "object" &&
+      body !== null &&
+      (Object.hasOwn(body, "email") || Object.hasOwn(body, "password")) &&
       !liveAdminPredicate(request.session)
     )
       return failure("unauthorized");
-    result = await updateAuthAccount(request.db, target, id, input, rule);
+    const input = parseAccountUpdateInput(body, target.catalogFields);
+    if ("issue" in input) return failure("invalid_record", input.issue);
+    result = await updateAuthAccount(request.db, target, id, input.value, rule);
   } else {
     result = await updateBaseRecord(request.db, target, id, body, rule);
   }
@@ -177,7 +182,7 @@ export async function updateCollectionRecord(
     case "record_missing":
       return failure("record_not_found");
     case "invalid":
-      return failure("invalid_record");
+      return failure("invalid_record", result.issue);
     case "conflict":
       return failure("update_conflict");
     case "unauthorized":

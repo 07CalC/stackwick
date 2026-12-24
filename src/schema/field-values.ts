@@ -26,27 +26,55 @@ export function isFieldScalar(
   }
 }
 
-export function acceptsFieldValue(
+export function checkFieldValue(
   field: { type: FieldType; required: boolean; checks?: FieldChecks },
   value: unknown,
-): value is FieldValue {
-  if (value === null) return !field.required;
-  if (!isFieldScalar(field.type, value)) return false;
+): InputIssue | null {
+  if (value === null) {
+    return field.required
+      ? { code: "required", message: "A value is required." }
+      : null;
+  }
+  if (!isFieldScalar(field.type, value)) {
+    const expected = {
+      text: "text",
+      integer: "a safe integer",
+      real: "a finite number",
+      boolean: "true or false",
+    }[field.type];
+    return { code: "invalid_type", message: `Must be ${expected}.` };
+  }
   const { checks } = field;
-  if (!checks) return true;
-  if (checks.oneOf && !checks.oneOf.includes(value)) return false;
+  if (!checks) return null;
+  if (checks.oneOf && !checks.oneOf.includes(value))
+    return { code: "not_allowed", message: "Choose an allowed value." };
   if (typeof value === "number") {
-    return (
-      (checks.min === undefined || value >= checks.min) &&
-      (checks.max === undefined || value <= checks.max)
-    );
+    if (checks.min !== undefined && value < checks.min)
+      return { code: "min", message: `Must be at least ${checks.min}.` };
+    if (checks.max !== undefined && value > checks.max)
+      return { code: "max", message: `Must be at most ${checks.max}.` };
   }
   if (typeof value === "string") {
     const length = [...value].length;
-    return (
-      (checks.minLength === undefined || length >= checks.minLength) &&
-      (checks.maxLength === undefined || length <= checks.maxLength)
-    );
+    if (checks.minLength !== undefined && length < checks.minLength)
+      return {
+        code: "min_length",
+        message: `Must be at least ${checks.minLength} characters.`,
+      };
+    if (checks.maxLength !== undefined && length > checks.maxLength)
+      return {
+        code: "max_length",
+        message: `Must be at most ${checks.maxLength} characters.`,
+      };
   }
-  return true;
+  return null;
 }
+
+export function acceptsFieldValue(
+  field: Parameters<typeof checkFieldValue>[0],
+  value: unknown,
+): value is FieldValue {
+  return checkFieldValue(field, value) === null;
+}
+
+import type { InputIssue } from "../validation.ts";

@@ -1,16 +1,20 @@
 import { type Context, Hono } from "hono";
-import { bodyLimit } from "hono/body-limit";
 import {
   readBearerToken,
   resolveRequestSession,
 } from "../auth/request-session";
 import type { CollectionBindings } from "../collections/bindings";
 import {
+  apiError,
+  apiSuccess,
+  limitJsonBody,
+  readJson,
+} from "../http/responses";
+import {
   type CollectionRequestContext,
   createCollectionRecord,
   deleteCollectionRecord,
   listCollectionRecords,
-  type RecordApiError,
   type RecordApiResult,
   updateCollectionRecord,
   viewCollectionRecord,
@@ -35,8 +39,7 @@ recordRoutes.use("*", async (context, next) => {
       ? await resolveRequestSession(context.env.DB, token)
       : null;
     if (authorization !== undefined && !session) {
-      context.header("WWW-Authenticate", "Bearer");
-      return context.json({ error: "unauthorized" }, 401);
+      return apiError(context, "unauthorized");
     }
     context.set("recordRequest", { db: context.env.DB, session });
   } catch {
@@ -53,31 +56,15 @@ function getRecordRequest(
   return request;
 }
 
-const errorStatus: Record<RecordApiError, 400 | 401 | 404 | 409> = {
-  collection_not_found: 404,
-  record_not_found: 404,
-  invalid_record: 400,
-  invalid_credentials: 400,
-  invalid_pagination: 400,
-  create_conflict: 409,
-  update_conflict: 409,
-  schema_conflict: 409,
-  last_admin: 409,
-  unauthorized: 401,
-};
-
 function respond<T>(
   context: Context<RecordRouteEnvironment>,
   result: RecordApiResult<T>,
 ) {
-  if (result.status === "deleted") return context.body(null, 204);
+  if (result.status === "deleted") return apiSuccess(context, null);
   if (result.status === "error") {
-    if (result.error === "unauthorized") {
-      context.header("WWW-Authenticate", "Bearer");
-    }
-    return context.json({ error: result.error }, errorStatus[result.error]);
+    return apiError(context, result.error, { details: result.details });
   }
-  return context.json(result.value, result.created ? 201 : 200);
+  return apiSuccess(context, result.value, result.created ? 201 : 200);
 }
 
 recordRoutes.get("/:collection/records", async (context) => {
@@ -86,17 +73,17 @@ recordRoutes.get("/:collection/records", async (context) => {
       context.req.query("page"),
       context.req.query("perPage"),
     );
-    if (!page) {
-      return respond(context, { status: "error", error: "invalid_pagination" });
+    if ("issue" in page) {
+      return apiError(context, "invalid_pagination", { details: page.issue });
     }
     const result = await listCollectionRecords(
       getRecordRequest(context),
       context.req.param("collection"),
-      page,
+      page.value,
     );
     return respond(context, result);
   } catch {
-    return context.json({ error: "list_unavailable" }, 503);
+    return apiError(context, "list_unavailable");
   }
 });
 
@@ -109,43 +96,45 @@ recordRoutes.get("/:collection/records/:id", async (context) => {
     );
     return respond(context, result);
   } catch {
-    return context.json({ error: "view_unavailable" }, 503);
+    return apiError(context, "view_unavailable");
   }
 });
 
 recordRoutes.post(
   "/:collection/records",
-  bodyLimit({ maxSize: 8192 }),
+  limitJsonBody(8192),
   async (context) => {
     try {
-      const body: unknown = await context.req.json().catch(() => null);
+      const body = await readJson(context);
+      if (!body) return apiError(context, "invalid_json");
       const result = await createCollectionRecord(
         getRecordRequest(context),
         context.req.param("collection"),
-        body,
+        body.value,
       );
       return respond(context, result);
     } catch {
-      return context.json({ error: "create_unavailable" }, 503);
+      return apiError(context, "create_unavailable");
     }
   },
 );
 
 recordRoutes.patch(
   "/:collection/records/:id",
-  bodyLimit({ maxSize: 8192 }),
+  limitJsonBody(8192),
   async (context) => {
     try {
-      const body: unknown = await context.req.json().catch(() => null);
+      const body = await readJson(context);
+      if (!body) return apiError(context, "invalid_json");
       const result = await updateCollectionRecord(
         getRecordRequest(context),
         context.req.param("collection"),
         context.req.param("id"),
-        body,
+        body.value,
       );
       return respond(context, result);
     } catch {
-      return context.json({ error: "update_unavailable" }, 503);
+      return apiError(context, "update_unavailable");
     }
   },
 );
@@ -159,7 +148,7 @@ recordRoutes.delete("/:collection/records/:id", async (context) => {
     );
     return respond(context, result);
   } catch {
-    return context.json({ error: "delete_unavailable" }, 503);
+    return apiError(context, "delete_unavailable");
   }
 });
 

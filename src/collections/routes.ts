@@ -1,5 +1,4 @@
 import { Hono } from "hono";
-import { bodyLimit } from "hono/body-limit";
 import { parseCredentials } from "../auth/account-input";
 import { readCollectionIdentity } from "../auth/accounts";
 import { resolveAdminSession } from "../auth/admins";
@@ -8,6 +7,12 @@ import {
   loginCollectionAccount,
   logoutCollectionSession,
 } from "../auth/sessions";
+import {
+  apiError,
+  apiSuccess,
+  limitJsonBody,
+  readJson,
+} from "../http/responses";
 import { recordRoutes } from "../records/routes";
 import {
   applyCollection,
@@ -22,6 +27,7 @@ import {
   createSchemaSnapshot,
   parseCollectionSnapshotImport,
 } from "../schema/snapshot";
+import type { InputIssue } from "../validation";
 import type { CollectionBindings } from "./bindings";
 import { readCollectionCatalog } from "./catalog";
 
@@ -34,30 +40,26 @@ collectionRoutes.get("/:collection?", async (context) => {
     const session = token
       ? await resolveAdminSession(context.env.DB, token)
       : null;
-    if (!session) {
-      context.header("WWW-Authenticate", "Bearer");
-      return context.json({ error: "unauthorized" }, 401);
-    }
+    if (!session) return apiError(context, "unauthorized");
 
     const name = context.req.param("collection");
     const catalog = await readCollectionCatalog(context.env.DB, name);
     if (name === undefined) {
       if (context.req.query("format") === "snapshot") {
-        return context.json(createSchemaSnapshot(catalog.collections));
+        return apiSuccess(context, createSchemaSnapshot(catalog.collections));
       }
-      return context.json(catalog);
+      return apiSuccess(context, catalog);
     }
     const [collection] = catalog.collections;
-    if (!collection)
-      return context.json({ error: "collection_not_found" }, 404);
-    return context.json({ revision: catalog.revision, collection });
+    if (!collection) return apiError(context, "collection_not_found");
+    return apiSuccess(context, { revision: catalog.revision, collection });
   } catch {
-    return context.json({ error: "schema_unavailable" }, 503);
+    return apiError(context, "schema_unavailable");
   }
 });
 
-const limitCreateBody = bodyLimit({ maxSize: 8192 });
-const limitSnapshotBody = bodyLimit({ maxSize: 1024 * 1024 });
+const limitCreateBody = limitJsonBody(8192);
+const limitSnapshotBody = limitJsonBody(1024 * 1024);
 
 collectionRoutes.post(
   "/",
@@ -72,151 +74,142 @@ collectionRoutes.post(
       const session = token
         ? await resolveAdminSession(context.env.DB, token)
         : null;
-      if (!session) {
-        context.header("WWW-Authenticate", "Bearer");
-        return context.json({ error: "unauthorized" }, 401);
-      }
+      if (!session) return apiError(context, "unauthorized");
 
-      const body: unknown = await context.req.json().catch(() => null);
+      const body = await readJson(context);
+      if (!body) return apiError(context, "invalid_json");
+      let details: InputIssue | undefined;
+      const report = (issue: InputIssue) => {
+        details = issue;
+      };
       if (context.req.query("format") === "snapshot") {
-        const snapshot = parseCollectionSnapshotImport(body);
-        if (!snapshot) return context.json({ error: "invalid_snapshot" }, 400);
+        const snapshot = parseCollectionSnapshotImport(body.value, report);
+        if (!snapshot)
+          return apiError(context, "invalid_snapshot", { details });
         const result = await importCollectionSnapshot(
           context.env.DB,
           snapshot,
           session.id,
         );
         if (result.status === "complete") {
-          return context.json({
+          return apiSuccess(context, {
             revision: result.revision,
             applied: result.applied,
           });
         }
-        if (result.status === "unauthorized") {
-          context.header("WWW-Authenticate", "Bearer");
-          return context.json({ error: "unauthorized" }, 401);
-        }
-        return context.json({ error: "schema_conflict" }, 409);
+        if (result.status === "unauthorized")
+          return apiError(context, "unauthorized");
+        return apiError(context, "schema_conflict");
       }
 
-      const collection = parseCollectionCreate(body);
+      const collection = parseCollectionCreate(body.value, report);
       if (!collection)
-        return context.json({ error: "invalid_collection" }, 400);
+        return apiError(context, "invalid_collection", { details });
 
       const result = await applyCollection(
         context.env.DB,
         collection,
         session.id,
       );
-      if (result === "conflict")
-        return context.json({ error: "schema_conflict" }, 409);
-      if (result === "unauthorized") {
-        context.header("WWW-Authenticate", "Bearer");
-        return context.json({ error: "unauthorized" }, 401);
-      }
+      if (result === "conflict") return apiError(context, "schema_conflict");
+      if (result === "unauthorized") return apiError(context, "unauthorized");
       const { id, parentRevision: _parentRevision, ...definition } = collection;
-      return context.json({ collection: definition, revision: id }, 201);
+      return apiSuccess(context, { collection: definition, revision: id }, 201);
     } catch {
-      return context.json({ error: "schema_unavailable" }, 503);
+      return apiError(context, "schema_unavailable");
     }
   },
 );
 
-collectionRoutes.patch(
-  "/:collection",
-  bodyLimit({ maxSize: 8192 }),
-  async (context) => {
-    context.header("Cache-Control", "no-store");
-    const token = readBearerToken(context.req.header("Authorization"));
-    try {
-      const session = token
-        ? await resolveAdminSession(context.env.DB, token)
-        : null;
-      if (!session) {
-        context.header("WWW-Authenticate", "Bearer");
-        return context.json({ error: "unauthorized" }, 401);
-      }
+collectionRoutes.patch("/:collection", limitCreateBody, async (context) => {
+  context.header("Cache-Control", "no-store");
+  const token = readBearerToken(context.req.header("Authorization"));
+  try {
+    const session = token
+      ? await resolveAdminSession(context.env.DB, token)
+      : null;
+    if (!session) return apiError(context, "unauthorized");
 
-      const name = context.req.param("collection");
-      const catalog = await readCollectionCatalog(context.env.DB, name);
-      if (catalog.collections[0]?.isSystem)
-        return context.json({ error: "invalid_collection" }, 400);
-      const desired = parseCollectionUpdate(
-        name,
-        await context.req.json().catch(() => null),
-        catalog.collections[0]?.kind ?? "base",
-      );
-      if (!desired) return context.json({ error: "invalid_collection" }, 400);
+    const name = context.req.param("collection");
+    const catalog = await readCollectionCatalog(context.env.DB, name);
+    if (catalog.collections[0]?.isSystem)
+      return apiError(context, "invalid_collection", {
+        message: "System collection definitions are read-only.",
+      });
+    const body = await readJson(context);
+    if (!body) return apiError(context, "invalid_json");
+    let details: InputIssue | undefined;
+    const desired = parseCollectionUpdate(
+      name,
+      body.value,
+      catalog.collections[0]?.kind ?? "base",
+      (issue) => {
+        details = issue;
+      },
+    );
+    if (!desired) return apiError(context, "invalid_collection", { details });
 
-      const result = await updateCollection(
-        context.env.DB,
-        desired,
-        session.id,
-      );
-      switch (result.status) {
-        case "updated": {
-          const {
-            id,
-            parentRevision: _parentRevision,
-            ...definition
-          } = result.collection;
-          const rules =
-            Object.keys(result.rules).length > 0 ? { rules: result.rules } : {};
-          return context.json({
-            collection: { ...definition, ...rules },
-            revision: id,
-          });
-        }
-        case "conflict":
-          return context.json({ error: "schema_conflict" }, 409);
-        case "invalid":
-          return context.json({ error: "invalid_collection" }, 400);
-        case "invalid_rule":
-          return context.json(
-            {
-              error: "invalid_rule",
-              offset: result.offset,
-              message: result.message,
-            },
-            400,
-          );
-        case "missing":
-          return context.json({ error: "collection_not_found" }, 404);
-        case "unauthorized":
-          context.header("WWW-Authenticate", "Bearer");
-          return context.json({ error: "unauthorized" }, 401);
+    const result = await updateCollection(context.env.DB, desired, session.id);
+    switch (result.status) {
+      case "updated": {
+        const {
+          id,
+          parentRevision: _parentRevision,
+          ...definition
+        } = result.collection;
+        const rules =
+          Object.keys(result.rules).length > 0 ? { rules: result.rules } : {};
+        return apiSuccess(context, {
+          collection: { ...definition, ...rules },
+          revision: id,
+        });
       }
-    } catch {
-      return context.json({ error: "schema_unavailable" }, 503);
+      case "conflict":
+        return apiError(context, "schema_conflict");
+      case "invalid":
+        return apiError(context, "invalid_collection", {
+          message: "The schema change is unsupported or makes no changes.",
+        });
+      case "invalid_rule":
+        return apiError(context, "invalid_rule", {
+          offset: result.offset,
+          message: result.message,
+        });
+      case "missing":
+        return apiError(context, "collection_not_found");
+      case "unauthorized":
+        return apiError(context, "unauthorized");
     }
-  },
-);
+  } catch {
+    return apiError(context, "schema_unavailable");
+  }
+});
 
 collectionRoutes.route("/", recordRoutes);
 
 collectionRoutes.post(
   "/:collection/auth-with-password",
-  bodyLimit({ maxSize: 8192 }),
+  limitCreateBody,
   async (context) => {
     context.header("Cache-Control", "no-store");
-    const credentials = parseCredentials(
-      await context.req.json().catch(() => null),
-    );
-    if ("field" in credentials)
-      return context.json({ error: "invalid_credentials" }, 400);
+    const body = await readJson(context);
+    if (!body) return apiError(context, "invalid_json");
+    const credentials = parseCredentials(body.value);
+    if ("issue" in credentials) return apiError(context, "invalid_credentials");
 
     try {
       const session = await loginCollectionAccount(
         context.env.DB,
         context.req.param("collection"),
-        credentials,
+        credentials.value,
       );
       if (session === "collection_not_found")
-        return context.json({ error: "collection_not_found" }, 404);
-      if (!session) return context.json({ error: "invalid_credentials" }, 401);
-      return context.json(session);
+        return apiError(context, "collection_not_found");
+      if (!session)
+        return apiError(context, "invalid_credentials", { status: 401 });
+      return apiSuccess(context, session);
     } catch {
-      return context.json({ error: "login_unavailable" }, 503);
+      return apiError(context, "login_unavailable");
     }
   },
 );
@@ -230,15 +223,12 @@ collectionRoutes.get("/:collection/auth/me", async (context) => {
       context.req.param("collection"),
       token,
     );
-    if (identity === "collection_not_found")
-      return context.json({ error: identity }, 404);
-    if (identity === "schema_conflict")
-      return context.json({ error: identity }, 409);
-    if (identity) return context.json(identity);
-    context.header("WWW-Authenticate", "Bearer");
-    return context.json({ error: "unauthorized" }, 401);
+    if (identity === "collection_not_found") return apiError(context, identity);
+    if (identity === "schema_conflict") return apiError(context, identity);
+    if (identity) return apiSuccess(context, identity);
+    return apiError(context, "unauthorized");
   } catch {
-    return context.json({ error: "identity_unavailable" }, 503);
+    return apiError(context, "identity_unavailable");
   }
 });
 
@@ -251,13 +241,11 @@ collectionRoutes.post("/:collection/auth/logout", async (context) => {
       context.req.param("collection"),
       token,
     );
-    if (result === "collection_not_found")
-      return context.json({ error: result }, 404);
-    if (result === "revoked") return context.body(null, 204);
-    context.header("WWW-Authenticate", "Bearer");
-    return context.json({ error: "unauthorized" }, 401);
+    if (result === "collection_not_found") return apiError(context, result);
+    if (result === "revoked") return apiSuccess(context, null);
+    return apiError(context, "unauthorized");
   } catch {
-    return context.json({ error: "logout_unavailable" }, 503);
+    return apiError(context, "logout_unavailable");
   }
 });
 

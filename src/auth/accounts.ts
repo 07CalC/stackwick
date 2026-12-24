@@ -49,10 +49,10 @@ export async function createAuthAccount(
 ): Promise<CreateRecordResult> {
   if (target.kind !== "auth") return { status: "missing" };
   const values = parseNewRecordValues(target.fields, fields);
-  if (!values) return { status: "invalid" };
+  if ("issue" in values) return { status: "invalid", issue: values.issue };
 
   const verifier = await createPasswordVerifier(credentials.password);
-  return insertCollectionRecord(db, target, values, rule, [
+  return insertCollectionRecord(db, target, values.value, rule, [
     ["email", credentials.email],
     ["password_verifier", verifier],
   ]);
@@ -66,8 +66,9 @@ export async function updateAuthAccount(
   rule: RecordPolicy,
 ): Promise<UpdateRecordResult> {
   if (target.kind !== "auth") return { status: "missing" };
-  const changes = parseRecordChanges(target.fields, fields);
-  if (!changes) return { status: "invalid" };
+  const parsed = parseRecordChanges(target.fields, fields);
+  if ("issue" in parsed) return { status: "invalid", issue: parsed.issue };
+  const changes = parsed.value;
 
   if (credentials.email !== undefined)
     changes.push(["email", credentials.email]);
@@ -77,7 +78,6 @@ export async function updateAuthAccount(
       await createPasswordVerifier(credentials.password),
     ]);
   }
-  if (changes.length === 0) return { status: "invalid" };
   return writeRecordUpdate(db, target, id, changes, rule);
 }
 

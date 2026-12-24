@@ -13,11 +13,35 @@ function positiveInteger(value: string): number | null {
 export function parseRecordPage(
   page?: string,
   perPage?: string,
-): RecordPage | null {
+): InputResult<RecordPage> {
   const number = positiveInteger(page ?? "1");
   const size = positiveInteger(perPage ?? "25");
-  if (number === null || size === null || size > 100) return null;
+  if (number === null)
+    return {
+      issue: {
+        field: "page",
+        code: "invalid_page",
+        message: "Use a positive safe integer.",
+      },
+    };
+  if (size === null || size > 100)
+    return {
+      issue: {
+        field: "perPage",
+        code: "invalid_page_size",
+        message: "Use an integer from 1 to 100.",
+      },
+    };
   const offset = (number - 1) * size;
-  if (!Number.isSafeInteger(offset)) return null;
-  return { page: number, perPage: size, offset };
+  if (!Number.isSafeInteger(offset))
+    return {
+      issue: {
+        field: "page",
+        code: "page_out_of_range",
+        message: "Use a smaller page number.",
+      },
+    };
+  return { value: { page: number, perPage: size, offset } };
 }
+
+import type { InputResult } from "../validation";

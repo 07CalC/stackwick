@@ -9,6 +9,7 @@ import {
   isPrivateAuthField,
 } from "../schema/collection-definition";
 import { currentSchemaRevisionSql } from "../schema/revision";
+import type { InputIssue } from "../validation";
 import {
   projectCollectionRecord,
   publicRecordFields,
@@ -22,14 +23,17 @@ import {
 } from "./values";
 
 type BaseRecord = RecordColumns & Record<string, unknown>;
-type RecordWriteFailure = "missing" | "invalid" | "unauthorized" | "conflict";
+type RecordWriteFailure =
+  | { status: "missing" | "unauthorized" | "conflict" }
+  | { status: "invalid"; issue: InputIssue };
 type RecordTargetFailure = "record_missing" | "unauthorized" | "conflict";
 type DeleteRecordFailure = RecordTargetFailure | "last_admin";
 export type CreateRecordResult =
-  { status: "created"; record: BaseRecord } | { status: RecordWriteFailure };
+  { status: "created"; record: BaseRecord } | RecordWriteFailure;
 export type UpdateRecordResult =
   | { status: "updated"; record: BaseRecord }
-  | { status: RecordWriteFailure | "record_missing" };
+  | { status: "record_missing" }
+  | RecordWriteFailure;
 export type DeleteRecordResult = "deleted" | "missing" | DeleteRecordFailure;
 
 function returningColumns(fields: readonly FieldDefinition[]): string {
@@ -51,8 +55,8 @@ export async function createBaseRecord(
 ): Promise<CreateRecordResult> {
   if (target.kind !== "base") return { status: "missing" };
   const values = parseNewRecordValues(target.fields, input);
-  if (!values) return { status: "invalid" };
-  return insertCollectionRecord(db, target, values, rule);
+  if ("issue" in values) return { status: "invalid", issue: values.issue };
+  return insertCollectionRecord(db, target, values.value, rule);
 }
 
 export async function insertCollectionRecord(
@@ -128,8 +132,8 @@ export async function updateBaseRecord(
 ): Promise<UpdateRecordResult> {
   if (target.kind !== "base") return { status: "missing" };
   const changes = parseRecordUpdate(target.fields, input);
-  if (!changes) return { status: "invalid" };
-  return writeRecordUpdate(db, target, id, changes, rule);
+  if ("issue" in changes) return { status: "invalid", issue: changes.issue };
+  return writeRecordUpdate(db, target, id, changes.value, rule);
 }
 
 export async function writeRecordUpdate(
@@ -139,7 +143,14 @@ export async function writeRecordUpdate(
   changes: readonly RecordFieldValue[],
   { gate, filter }: RecordPolicy,
 ): Promise<UpdateRecordResult> {
-  if (changes.length === 0) return { status: "invalid" };
+  if (changes.length === 0)
+    return {
+      status: "invalid",
+      issue: {
+        code: "empty_update",
+        message: "Send at least one writable field.",
+      },
+    };
 
   const { name: table, catalogFields, revision } = target;
   const visible = publicRecordFields(target.kind, catalogFields);

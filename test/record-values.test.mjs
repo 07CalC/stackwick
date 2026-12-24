@@ -32,18 +32,27 @@ test("field attributes supply create defaults and validate explicit values", () 
   const collection = create([status, quantity]);
   assert.ok(collection);
   const fields = collection.fields.slice(3);
-  assert.deepEqual(parseNewRecordValues(fields, {}), ["draft", 1]);
-  assert.deepEqual(parseNewRecordValues(fields, { quantity: null }), [
+  assert.deepEqual(parseNewRecordValues(fields, {}).value, ["draft", 1]);
+  assert.deepEqual(parseNewRecordValues(fields, { quantity: null }).value, [
     "draft",
     null,
   ]);
-  assert.equal(parseNewRecordValues(fields, { status: null }), null);
-  assert.equal(parseNewRecordValues(fields, { status: "unknown" }), null);
-  assert.equal(parseNewRecordValues(fields, { quantity: 101 }), null);
-  assert.deepEqual(parseRecordUpdate(fields, { quantity: 100 }), [
+  assert.equal(
+    parseNewRecordValues(fields, { status: null }).issue.code,
+    "required",
+  );
+  assert.equal(
+    parseNewRecordValues(fields, { status: "unknown" }).issue.code,
+    "not_allowed",
+  );
+  assert.equal(
+    parseNewRecordValues(fields, { quantity: 101 }).issue.code,
+    "max",
+  );
+  assert.deepEqual(parseRecordUpdate(fields, { quantity: 100 }).value, [
     ["quantity", 100],
   ]);
-  assert.equal(parseRecordUpdate(fields, { quantity: 0 }), null);
+  assert.equal(parseRecordUpdate(fields, { quantity: 0 }).issue.code, "min");
   assert.equal(create([{ ...status, default: "unknown" }]), null);
   assert.equal(create([{ ...status, checks: { min: 1 } }]), null);
   assert.equal(create([{ ...quantity, checks: { min: 5, max: 2 } }]), null);
@@ -57,18 +66,16 @@ test("record creation validates scalar values and normalizes nullable fields", (
     { name: "done", type: "boolean", required: true },
   ];
   const record = { done: true, title: "First note", weight: null, rank: 2 };
-  assert.deepEqual(parseNewRecordValues(fields, record), [
+  assert.deepEqual(parseNewRecordValues(fields, record).value, [
     "First note",
     null,
     2,
     1,
   ]);
-  assert.deepEqual(parseNewRecordValues(fields, { title: "", done: false }), [
-    "",
-    null,
-    null,
-    0,
-  ]);
+  assert.deepEqual(
+    parseNewRecordValues(fields, { title: "", done: false }).value,
+    ["", null, null, 0],
+  );
 
   for (const invalid of [
     [],
@@ -79,6 +86,6 @@ test("record creation validates scalar values and normalizes nullable fields", (
     { ...record, title: null },
     { ...record, updated_at: "custom" },
   ]) {
-    assert.equal(parseNewRecordValues(fields, invalid), null);
+    assert.ok(parseNewRecordValues(fields, invalid).issue);
   }
 });

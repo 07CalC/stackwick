@@ -1,4 +1,5 @@
 import type { CatalogCollection } from "../collections/catalog";
+import type { InputIssue } from "../validation";
 import {
   type CollectionSchema,
   hasOnlyKeys,
@@ -36,21 +37,41 @@ export function createSchemaSnapshot(
 
 export function parseCollectionSnapshotImport(
   input: unknown,
+  report?: (issue: InputIssue) => void,
 ): CollectionSnapshotImport | null {
   if (
     !hasOnlyKeys(input, ["id", "parentRevision", "snapshot"]) ||
-    !hasOnlyKeys(input.snapshot, ["version", "collections"]) ||
-    input.snapshot.version !== snapshotVersion ||
-    !Array.isArray(input.snapshot.collections)
+    !hasOnlyKeys(input.snapshot, ["version", "collections"])
   ) {
+    report?.({
+      code: "invalid_object",
+      message: "Send an apply ID, parent revision, and a snapshot object.",
+    });
     return null;
   }
-  const identity = parseSchemaApplyIdentity(input);
+  if (input.snapshot.version !== snapshotVersion) {
+    report?.({
+      field: "snapshot.version",
+      code: "unsupported_version",
+      message: `Use snapshot version ${snapshotVersion}.`,
+    });
+    return null;
+  }
+  if (!Array.isArray(input.snapshot.collections)) {
+    report?.({
+      field: "snapshot.collections",
+      code: "invalid_array",
+      message: "Send an array of collection definitions.",
+    });
+    return null;
+  }
+  const identity = parseSchemaApplyIdentity(input, report);
   if (!identity) return null;
 
   const collections: CollectionSchema[] = [];
   const objectNames = new Set<string>();
-  for (const definition of input.snapshot.collections) {
+  for (const [position, definition] of input.snapshot.collections.entries()) {
+    const field = `snapshot.collections.${position}`;
     if (
       !hasOnlyKeys(definition, ["name", "kind", "fields", "indexes"]) ||
       !Array.isArray(definition.fields) ||
@@ -63,17 +84,36 @@ export function parseCollectionSnapshotImport(
           typeof field.hidden === "boolean",
       )
     ) {
+      report?.({
+        field,
+        code: "incomplete_definition",
+        message:
+          "Include fields and indexes arrays and an explicit hidden flag for every field.",
+      });
       return null;
     }
     const collection = parseCollectionDefinition(definition, {
       exactFields: true,
+      report: (issue) =>
+        report?.({
+          ...issue,
+          field: issue.field ? `${field}.${issue.field}` : field,
+        }),
     });
     if (!collection) return null;
     for (const name of [
       collection.name,
       ...collection.indexes.map((index) => index.name),
     ]) {
-      if (objectNames.has(name)) return null;
+      if (objectNames.has(name)) {
+        report?.({
+          field,
+          code: "duplicate_schema_name",
+          message:
+            "Use distinct collection and index names across the snapshot.",
+        });
+        return null;
+      }
       objectNames.add(name);
     }
     collections.push({ ...identity, ...collection });
