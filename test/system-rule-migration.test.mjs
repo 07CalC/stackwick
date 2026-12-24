@@ -50,14 +50,26 @@ test("migrations install only the fixed admin rules and preserve system protecti
         hidden: false,
         generated: "onCreateAndUpdate",
       },
-      { name: "email", type: "text", required: true, hidden: true },
+      {
+        name: "email",
+        type: "text",
+        required: true,
+        hidden: true,
+        checks: { maxLength: 254 },
+      },
       {
         name: "password_verifier",
         type: "text",
         required: true,
         hidden: true,
       },
-      { name: "name", type: "text", required: true, hidden: false },
+      {
+        name: "name",
+        type: "text",
+        required: true,
+        hidden: false,
+        checks: { maxLength: 120 },
+      },
     ],
   );
   await execute(

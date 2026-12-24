@@ -1,4 +1,8 @@
-import { hasOnlyKeys } from "../schema/collection-definition";
+import {
+  type FieldDefinition,
+  hasOnlyKeys,
+} from "../schema/collection-definition";
+import { acceptsFieldValue } from "../schema/field-values";
 import type {
   AccountCreateInput,
   AccountCredentials,
@@ -10,13 +14,22 @@ interface CredentialInputError {
   message: string;
 }
 
-function parseEmail(value: unknown): string | CredentialInputError {
+function parseEmail(
+  value: unknown,
+  field?: FieldDefinition,
+): string | CredentialInputError {
   const email = typeof value === "string" ? value.trim().toLowerCase() : "";
   if (email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
     return {
       field: "email",
       message:
         "Enter an email address with a domain such as example.com. The address can be up to 254 characters.",
+    };
+  }
+  if (field && !acceptsFieldValue(field, email)) {
+    return {
+      field: "email",
+      message: "Email does not meet the collection's field checks.",
     };
   }
   return email;
@@ -40,6 +53,7 @@ function parsePassword(value: unknown): string | CredentialInputError {
 
 export function parseCredentials(
   body: unknown,
+  emailField?: FieldDefinition,
 ): AccountCredentials | CredentialInputError {
   if (!hasOnlyKeys(body, ["email", "password"])) {
     return {
@@ -48,7 +62,7 @@ export function parseCredentials(
     };
   }
 
-  const email = parseEmail(body.email);
+  const email = parseEmail(body.email, emailField);
   if (typeof email !== "string") return email;
   const password = parsePassword(body.password);
   if (typeof password !== "string") return password;
@@ -57,6 +71,7 @@ export function parseCredentials(
 
 export function parseAccountCreateInput(
   body: unknown,
+  emailField: FieldDefinition | undefined,
 ): AccountCreateInput | null {
   if (
     typeof body !== "object" ||
@@ -67,12 +82,13 @@ export function parseAccountCreateInput(
     return null;
   }
   const { email, password, ...fields } = body;
-  const credentials = parseCredentials({ email, password });
+  const credentials = parseCredentials({ email, password }, emailField);
   return "field" in credentials ? null : { credentials, fields };
 }
 
 export function parseAccountUpdateInput(
   body: unknown,
+  emailField: FieldDefinition | undefined,
 ): AccountUpdateInput | null {
   if (typeof body !== "object" || body === null || Array.isArray(body)) {
     return null;
@@ -80,7 +96,7 @@ export function parseAccountUpdateInput(
   const { email, password, ...fields } = body as Record<string, unknown>;
   const credentials: AccountUpdateInput["credentials"] = {};
   if (Object.hasOwn(body, "email")) {
-    const parsed = parseEmail(email);
+    const parsed = parseEmail(email, emailField);
     if (typeof parsed !== "string") return null;
     credentials.email = parsed;
   }

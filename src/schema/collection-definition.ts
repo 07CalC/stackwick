@@ -272,7 +272,8 @@ function parseCatalogFields(
         field.type !== preset.type ||
         field.required !== preset.required ||
         field.default !== undefined ||
-        field.checks !== undefined ||
+        (field.checks !== undefined &&
+          !(kind === "auth" && field.name === "email")) ||
         (field.generated !== undefined && field.generated !== preset.generated)
       ) {
         return null;

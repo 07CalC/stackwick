@@ -79,7 +79,10 @@ export async function createCollectionRecord(
 
   let result: CreateRecordResult;
   if (target.kind === "auth") {
-    const input = parseAccountCreateInput(body);
+    const input = parseAccountCreateInput(
+      body,
+      target.catalogFields.find(({ name }) => name === "email"),
+    );
     if (!input) return failure("invalid_credentials");
     result = await createAuthAccount(request.db, target, input, rule);
   } else {
@@ -157,7 +160,10 @@ export async function updateCollectionRecord(
 
   let result: UpdateRecordResult;
   if (target.kind === "auth") {
-    const input = parseAccountUpdateInput(body);
+    const input = parseAccountUpdateInput(
+      body,
+      target.catalogFields.find(({ name }) => name === "email"),
+    );
     if (!input) return failure("invalid_record");
     if (
       (input.credentials.email !== undefined ||

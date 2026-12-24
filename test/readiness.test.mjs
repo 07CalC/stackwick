@@ -80,6 +80,18 @@ const authCatalogFields = [
   { name: "email", type: "text", required: true, hidden: true },
   { name: "password_verifier", type: "text", required: true, hidden: true },
 ];
+const adminCatalogFields = [
+  ...authCatalogFields.map((field) =>
+    field.name === "email" ? { ...field, checks: { maxLength: 254 } } : field,
+  ),
+  {
+    name: "name",
+    type: "text",
+    required: true,
+    hidden: false,
+    checks: { maxLength: 120 },
+  },
+];
 
 test("liveness succeeds before D1 bootstrap", async (t) => {
   const worker = await startLocalWorker();
@@ -409,6 +421,23 @@ test("the first admin can be created while __admins is empty and the last admin 
     ).status,
     400,
   );
+  const valid = {
+    name: "First Admin",
+    email: "first@example.test",
+    password: firstPassword,
+  };
+  for (const [body, error] of [
+    [{ ...valid, name: "界".repeat(121) }, "invalid_record"],
+    [
+      { ...valid, email: `${"a".repeat(243)}@example.test` },
+      "invalid_credentials",
+    ],
+    [{ ...valid, password: "🙂".repeat(257) }, "invalid_credentials"],
+  ]) {
+    const response = await createAdmin(body);
+    assert.equal(response.status, 400);
+    assert.deepEqual(await response.json(), { error });
+  }
 
   const contenders = [
     {
@@ -459,7 +488,7 @@ test("the first admin can be created while __admins is empty and the last admin 
   const { token } = await login.json();
   const second = await createAdmin(
     {
-      name: "Second Admin",
+      name: "界".repeat(120),
       email: "second@example.test",
       password: secondPassword,
     },
@@ -467,6 +496,15 @@ test("the first admin can be created while __admins is empty and the last admin 
   );
   assert.equal(second.status, 201);
   const secondRecord = await second.json();
+  assert.equal(secondRecord.name, "界".repeat(120));
+  const invalidRename = await post(
+    `/api/collections/__admins/records/${secondRecord.id}`,
+    { name: "界".repeat(121) },
+    token,
+    "PATCH",
+  );
+  assert.equal(invalidRename.status, 400);
+  assert.deepEqual(await invalidRename.json(), { error: "invalid_record" });
 
   const deletedSecond = await post(
     `/api/collections/__admins/records/${secondRecord.id}`,
@@ -1276,6 +1314,12 @@ test("an admin can provision accounts in ordinary auth collections", async (t) =
             { name: "active", type: "boolean", required: true },
             { name: "internal_note", type: "text", hidden: true },
             { name: "nickname", type: "text" },
+            {
+              name: "email",
+              type: "text",
+              required: true,
+              checks: { maxLength: 24 },
+            },
           ],
         },
         token,
@@ -1293,6 +1337,31 @@ test("an admin can provision accounts in ordinary auth collections", async (t) =
     const account = await post("/members/records", input, token);
     assert.equal(account.status, 201);
     const member = await account.json();
+    const longEmail = "longer-member@example.test";
+    const invalidEmail = await post(
+      "/members/records",
+      { ...input, email: longEmail },
+      token,
+    );
+    assert.equal(invalidEmail.status, 400);
+    assert.deepEqual(await invalidEmail.json(), {
+      error: "invalid_credentials",
+    });
+    const invalidEmailChange = await worker.fetch(
+      new URL(`/api/collections/members/records/${member.id}`, origin),
+      {
+        method: "PATCH",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({ email: longEmail }),
+      },
+    );
+    assert.equal(invalidEmailChange.status, 400);
+    assert.deepEqual(await invalidEmailChange.json(), {
+      error: "invalid_record",
+    });
     assert.match(member.id, /^[a-f0-9-]{36}$/);
     assert.ok(Number.isFinite(Date.parse(member.created_at)));
     assert.deepEqual(member, {
@@ -1915,10 +1984,7 @@ test("managed catalog fields protect storage columns and drop removed applicatio
           await send("GET", "/api/collections/__admins", undefined, token)
         ).json()
       ).collection.fields,
-      [
-        ...authCatalogFields,
-        { name: "name", type: "text", required: true, hidden: false },
-      ],
+      adminCatalogFields,
     );
 
     const title = {
@@ -3012,10 +3078,7 @@ test("upgrading an existing bootstrap installs the current catalog, sessions, an
   ]);
   assert.deepEqual(JSON.parse(stdout)[0].results, [
     {
-      fields: JSON.stringify([
-        ...authCatalogFields,
-        { name: "name", type: "text", required: true, hidden: false },
-      ]),
+      fields: JSON.stringify(adminCatalogFields),
       indexes: "[]",
       admins: 0,
       sessions: 0,
