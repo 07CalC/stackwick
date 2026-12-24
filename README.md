@@ -53,5 +53,6 @@ To sign out, send `POST /api/collections/__admins/auth/logout` with the current 
 - [v0.1 product scope and release gates](docs/v0.1.md)
 - [Architecture and dependency boundaries](docs/architecture.md)
 - [Collection, auth, and migration contracts](docs/contracts.md)
+- [Planned API rules compiler specification](docs/api-rules.md)
 - [Contributing and verification](CONTRIBUTING.md)
 - [Instructions for coding agents](AGENTS.md)

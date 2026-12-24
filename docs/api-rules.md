@@ -1,0 +1,69 @@
+# API Rules v1: compiler specification
+
+This spec covers the planned rules language for collection records. Each collection has one rule per operation: `list`, `view`, `create`, `update`, and `delete`.
+
+## Syntax
+
+| Form | Syntax |
+| --- | --- |
+| Literals | `true`, `false`, `null`, JSON strings, JSON numbers |
+| Boolean operators | `!`, `&&`, `\|\|` |
+| Comparisons | `=`, `!=`, `<`, `<=`, `>`, `>=` |
+| Null tests | `is null`, `is not null` |
+| Grouping | `(expression)` |
+| Collection lookup | `exists(collection, predicate)` |
+| System-only helper | `empty(__admins)` |
+
+Keywords are lowercase. Collection and field names follow the catalog's identifier rules. From tightest to loosest, precedence is grouping and primary expressions, comparisons and null tests, `!`, `&&`, then `||`. Comparisons do not chain.
+
+A rule must have boolean type. Boolean operators take boolean operands, with no truthiness. Equality compares matching scalar types; integers and reals can also be compared with each other. Ordering is numeric-only. Text equality is case-sensitive. There are no implicit string-to-number conversions.
+
+Comparisons involving a null value produce unknown. Boolean operators use SQL's three-valued logic: `!unknown` is unknown, `false && unknown` is false, and `true || unknown` is true. Only a final true grants access. Use `is null` or `is not null` to test for null; reject a literal `null` in an ordinary comparison.
+
+## Scopes
+
+| Reference | Meaning | Operations |
+| --- | --- | --- |
+| `@auth.id`, `@auth.collection` | Live caller's account ID and collection; null for anonymous callers | All |
+| `@auth.is_admin` | Whether the caller has a live system admin session; false for anonymous callers | All |
+| `@record.field` | Stored row before any mutation | List, view, update, delete |
+| `@new.field` | Validated candidate row, including retained values on a partial update | Create, update |
+
+Private credentials and session storage are never available as rule fields. The compiler rejects unknown names and scopes unavailable for the operation. For example, an update rule can check both the current owner and whether the update would change ownership:
+
+```text
+@auth.collection = "users" &&
+@record.owner_id = @auth.id &&
+@new.owner_id = @record.owner_id
+```
+
+An unset rule is admin-only. `true` grants public access for the operation; `false` grants no access beyond the live superuser bypass. System invariants apply even when a rule grants access or a superuser bypasses it.
+
+## Collection lookups
+
+```text
+@auth.collection = "users" &&
+exists(project_members,
+  project_members.project_id = @record.project_id &&
+  project_members.user_id = @auth.id
+)
+```
+
+Inside `exists`, qualify lookup fields with the collection name. That name is in scope only inside the lookup predicate; `@record` and `@new` still refer to the operation's target row. There is no `as` syntax. The compiler may use internal SQL aliases to distinguish outer and inner rows.
+
+`exists` emits a correlated SQL `EXISTS` when the predicate references the outer row. It reads data directly without applying the looked-up collection's API rules. Since a grant can reveal that a matching row exists, v1 permits only visible fields in application collections. Private and system tables and nested lookups are unavailable. Index fields used together in lookup predicates, such as `(project_id, user_id)` in this example.
+
+## First-admin policy
+
+The built-in `__admins.create` policy grants access to a live admin or permits first-admin setup when `empty(__admins)` is true and the operator's setup secret is valid. The secret check is outside the language. The compiler lowers `empty(__admins)` to `NOT EXISTS` on the system admin table. The same conditional insert checks emptiness and creates the account, so concurrent setup requests cannot both succeed. The API must prevent deletion of the last admin so normal operations cannot reopen setup.
+
+## Compilation and execution
+
+1. Parse source into an AST with source locations. Bound source size, nesting, and expression complexity before emitting SQL.
+2. Resolve identifiers and type-check against the target operation and the proposed catalog, including changes from the same schema save. Report invalid references or types with source locations.
+3. Emit a parameterized SQL predicate, an ordered binding plan for literals and runtime values, and collection and field dependencies. SQL identifiers come from validated catalog metadata. The compiler controls the SQL structure.
+4. Store source, compiler version, and the generated predicate and binding plan per operation in the collection catalog. Commit rules and schema changes under the same revision. A save that invalidates a rule dependency must update the affected rule in the same save or fail.
+
+Snapshots carry language version and rule source. Imports recompile against the destination catalog; clients cannot submit compiled SQL. A snapshot with no rules preserves existing destination policies and defaults new collections to admin-only. Unsupported compiled versions fail closed and can be regenerated from source by an explicit migration.
+
+D1 evaluates the rule alongside live-session and schema-revision checks in the record query. Lists use the same predicate for items and totals, before pagination. Mutations apply the predicate in the statement that writes the row.
