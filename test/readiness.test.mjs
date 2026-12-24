@@ -68,7 +68,11 @@ async function assertError(response, code) {
   assert.deepEqual(Object.keys(envelope).sort(), ["data", "error"]);
   assert.equal(envelope.data, null);
   assert.equal(envelope.error.code, code);
-  assert.equal(typeof envelope.error.message, "string");
+  assert.ok(Array.isArray(envelope.error.message));
+  assert.ok(envelope.error.message.length > 0);
+  assert.ok(
+    envelope.error.message.every((message) => typeof message === "string"),
+  );
   return envelope.error;
 }
 
@@ -175,6 +179,17 @@ test("transport, authorization, and service failures share the API envelope", as
     assert.equal(response.headers.get("Cache-Control"), "no-store");
     await assertError(response, code);
   }
+  const pagination = await worker.fetch(
+    new URL("/api/collections/notes/records?page=0&perPage=101", origin),
+  );
+  assert.equal(pagination.status, 400);
+  assert.deepEqual(
+    (await assertError(pagination, "invalid_pagination")).details,
+    [
+      { field: "page", code: "invalid_page" },
+      { field: "perPage", code: "invalid_page_size" },
+    ],
+  );
 });
 
 test("the Worker serves the dashboard and its same-origin assets", async (t) => {
@@ -309,6 +324,17 @@ test("saved rules scope record operations and pagination totals to the owner", a
   assert.equal(
     (await request("GET", "/notes/records", alice.token)).status,
     401,
+  );
+  const invalidRules = await save("invalid-rules", "notes", {
+    list: "@record.nonexistent = true",
+    view: "@record.also_missing = true",
+  });
+  assert.equal(invalidRules.status, 400);
+  assert.deepEqual(
+    (await assertError(invalidRules, "invalid_rule")).details.map(
+      ({ field }) => field,
+    ),
+    ["rules.list", "rules.view"],
   );
   assert.equal(
     (await save("owner-rules", "notes", { list: rule, view: rule })).status,
@@ -492,12 +518,29 @@ test("the first admin can be created while __admins is empty and the last admin 
     data: null,
     error: {
       code: "invalid_credentials",
-      message: "Check the account credentials.",
-      details: {
-        field: "password",
-        code: "min_length",
-        message: "Must be at least 6 characters.",
-      },
+      message: ["Password must be at least 6 characters."],
+      details: [{ field: "password", code: "min_length" }],
+    },
+  });
+  const invalidAdmin = await createAdmin({
+    email: "not-an-email",
+    password: "short",
+  });
+  assert.equal(invalidAdmin.status, 400);
+  assert.deepEqual(await invalidAdmin.envelope(), {
+    data: null,
+    error: {
+      code: "invalid_credentials",
+      message: [
+        "Enter a valid email address, such as name@example.com.",
+        "Password must be at least 6 characters.",
+        "Name is required.",
+      ],
+      details: [
+        { field: "email", code: "invalid_email" },
+        { field: "password", code: "min_length" },
+        { field: "name", code: "required" },
+      ],
     },
   });
   const valid = {
@@ -594,11 +637,7 @@ test("the first admin can be created while __admins is empty and the last admin 
   assert.equal(invalidRename.status, 400);
   assert.deepEqual(
     (await assertError(invalidRename, "invalid_record")).details,
-    {
-      field: "name",
-      code: "max_length",
-      message: "Must be at most 120 characters.",
-    },
+    [{ field: "name", code: "max_length" }],
   );
 
   const deletedSecond = await post(
@@ -914,6 +953,29 @@ test("an admin can create a collection with one atomic schema save", async (t) =
     assert.equal((await get(`${path}/missing`)).status, 404);
     assert.equal((await get(path, invalidToken)).status, 401);
     assert.equal((await get(`${path}/__admins`, invalidToken)).status, 401);
+
+    const invalidDefinition = await post(
+      path,
+      {
+        id: "root",
+        parentRevision: "invalid revision",
+        name: "__admins",
+        kind: "base",
+        fields: [
+          { name: "one", type: "unsupported" },
+          { name: "two", type: "unsupported" },
+        ],
+        indexes: [{}],
+      },
+      token,
+    );
+    assert.equal(invalidDefinition.status, 400);
+    assert.deepEqual(
+      (await assertError(invalidDefinition, "invalid_collection")).details.map(
+        ({ field }) => field,
+      ),
+      ["id", "parentRevision", "name", "fields.0", "fields.1", "indexes.0"],
+    );
 
     const collection = {
       id: "create-notes",

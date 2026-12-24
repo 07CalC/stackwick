@@ -27,13 +27,19 @@ export function isFieldScalar(
 }
 
 export function checkFieldValue(
-  field: { type: FieldType; required: boolean; checks?: FieldChecks },
+  field: {
+    name: string;
+    type: FieldType;
+    required: boolean;
+    checks?: FieldChecks;
+  },
   value: unknown,
-): InputIssue | null {
+): InputIssue[] {
+  const label = field.name.charAt(0).toUpperCase() + field.name.slice(1);
   if (value === null) {
     return field.required
-      ? { code: "required", message: "A value is required." }
-      : null;
+      ? [{ code: "required", message: `${label} is required.` }]
+      : [];
   }
   if (!isFieldScalar(field.type, value)) {
     const expected = {
@@ -42,39 +48,49 @@ export function checkFieldValue(
       real: "a finite number",
       boolean: "true or false",
     }[field.type];
-    return { code: "invalid_type", message: `Must be ${expected}.` };
+    return [{ code: "invalid_type", message: `${label} must be ${expected}.` }];
   }
   const { checks } = field;
-  if (!checks) return null;
+  if (!checks) return [];
+  const issues: InputIssue[] = [];
   if (checks.oneOf && !checks.oneOf.includes(value))
-    return { code: "not_allowed", message: "Choose an allowed value." };
+    issues.push({
+      code: "not_allowed",
+      message: `${label} must be an allowed value.`,
+    });
   if (typeof value === "number") {
     if (checks.min !== undefined && value < checks.min)
-      return { code: "min", message: `Must be at least ${checks.min}.` };
+      issues.push({
+        code: "min",
+        message: `${label} must be at least ${checks.min}.`,
+      });
     if (checks.max !== undefined && value > checks.max)
-      return { code: "max", message: `Must be at most ${checks.max}.` };
+      issues.push({
+        code: "max",
+        message: `${label} must be at most ${checks.max}.`,
+      });
   }
   if (typeof value === "string") {
     const length = [...value].length;
     if (checks.minLength !== undefined && length < checks.minLength)
-      return {
+      issues.push({
         code: "min_length",
-        message: `Must be at least ${checks.minLength} characters.`,
-      };
+        message: `${label} must be at least ${checks.minLength} characters.`,
+      });
     if (checks.maxLength !== undefined && length > checks.maxLength)
-      return {
+      issues.push({
         code: "max_length",
-        message: `Must be at most ${checks.maxLength} characters.`,
-      };
+        message: `${label} must be at most ${checks.maxLength} characters.`,
+      });
   }
-  return null;
+  return issues;
 }
 
 export function acceptsFieldValue(
   field: Parameters<typeof checkFieldValue>[0],
   value: unknown,
 ): value is FieldValue {
-  return checkFieldValue(field, value) === null;
+  return checkFieldValue(field, value).length === 0;
 }
 
 import type { InputIssue } from "../validation.ts";

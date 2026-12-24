@@ -49,13 +49,14 @@ export function parseCollectionSnapshotImport(
     });
     return null;
   }
-  if (input.snapshot.version !== snapshotVersion) {
+  const identity = parseSchemaApplyIdentity(input, report);
+  const validVersion = input.snapshot.version === snapshotVersion;
+  if (!validVersion) {
     report?.({
       field: "snapshot.version",
       code: "unsupported_version",
       message: `Use snapshot version ${snapshotVersion}.`,
     });
-    return null;
   }
   if (!Array.isArray(input.snapshot.collections)) {
     report?.({
@@ -65,11 +66,11 @@ export function parseCollectionSnapshotImport(
     });
     return null;
   }
-  const identity = parseSchemaApplyIdentity(input, report);
-  if (!identity) return null;
+  if (!validVersion) return null;
 
-  const collections: CollectionSchema[] = [];
+  const collections: Omit<CollectionSchema, keyof SchemaApplyIdentity>[] = [];
   const objectNames = new Set<string>();
+  let invalid = false;
   for (const [position, definition] of input.snapshot.collections.entries()) {
     const field = `snapshot.collections.${position}`;
     if (
@@ -90,7 +91,8 @@ export function parseCollectionSnapshotImport(
         message:
           "Include fields and indexes arrays and an explicit hidden flag for every field.",
       });
-      return null;
+      invalid = true;
+      continue;
     }
     const collection = parseCollectionDefinition(definition, {
       exactFields: true,
@@ -100,7 +102,10 @@ export function parseCollectionSnapshotImport(
           field: issue.field ? `${field}.${issue.field}` : field,
         }),
     });
-    if (!collection) return null;
+    if (!collection) {
+      invalid = true;
+      continue;
+    }
     for (const name of [
       collection.name,
       ...collection.indexes.map((index) => index.name),
@@ -112,11 +117,19 @@ export function parseCollectionSnapshotImport(
           message:
             "Use distinct collection and index names across the snapshot.",
         });
-        return null;
+        invalid = true;
       }
       objectNames.add(name);
     }
-    collections.push({ ...identity, ...collection });
+    collections.push(collection);
   }
-  return { ...identity, collections };
+  return identity && !invalid
+    ? {
+        ...identity,
+        collections: collections.map((collection) => ({
+          ...identity,
+          ...collection,
+        })),
+      }
+    : null;
 }

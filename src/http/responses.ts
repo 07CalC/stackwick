@@ -63,7 +63,7 @@ type ApiErrorCode = keyof typeof errors;
 
 interface ErrorOptions {
   message?: string;
-  details?: InputIssue;
+  details?: readonly InputIssue[];
   offset?: number;
   status?: 401;
 }
@@ -85,7 +85,19 @@ export function apiError(
   if (error === "unauthorized") context.header("WWW-Authenticate", "Bearer");
   const { message = errors[error][1], details, offset } = options;
   return context.json(
-    { data: null, error: { code: error, message, details, offset } },
+    {
+      data: null,
+      error: {
+        code: error,
+        message: details?.length
+          ? details.map((issue) => issue.message)
+          : [message],
+        details: details?.length
+          ? details.map(({ code, field, offset }) => ({ code, field, offset }))
+          : undefined,
+        offset,
+      },
+    },
     options.status ?? errors[error][0],
   );
 }

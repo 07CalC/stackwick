@@ -7,6 +7,7 @@ import {
   type RuleSources,
 } from "../authorization/rule-storage";
 import { readCollectionCatalog } from "../collections/catalog";
+import type { InputIssue } from "../validation";
 import {
   type CollectionSchema,
   type CollectionUpdate,
@@ -94,7 +95,7 @@ export async function applyCollection(
 
 type UpdateResult =
   | { status: "updated"; collection: CollectionSchema; rules: RuleSources }
-  | { status: "invalid_rule"; offset: number; message: string }
+  | { status: "invalid_rule"; issues: InputIssue[] }
   | { status: "missing" | "invalid" | SchemaConflict };
 
 export async function updateCollection(
@@ -180,72 +181,77 @@ export async function updateCollection(
         newObjects: [],
         newCollections: [],
       } satisfies SchemaWrites);
-  try {
-    for (const operation of editableRuleOperations) {
-      const source = rules[operation];
-      if (
-        source === undefined ||
-        (source ?? undefined) === existingRules[operation]
-      )
-        continue;
-      const stored =
-        source === null
-          ? null
-          : JSON.stringify({
-              source,
-              compiled: compileApiRule(source, {
-                operation,
-                collection: desired.name,
-                catalog: proposed,
-              }),
-            });
-      writes.statements.push(
-        db
-          .prepare(
-            `UPDATE __collections SET ${editableRuleColumns[operation]} = ? WHERE name = ? AND is_system = 0`,
-          )
-          .bind(stored, desired.name),
-      );
-      if (source === null) delete nextRules[operation];
-      else nextRules[operation] = source;
+  const issues: InputIssue[] = [];
+  type Operation = (typeof editableRuleOperations)[number];
+  const editedRules = new Set<Operation>();
+  function checkRule(source: string, operation: Operation, collection: string) {
+    try {
+      return compileApiRule(source, {
+        operation,
+        collection,
+        catalog: proposed,
+      });
+    } catch (error) {
+      if (!(error instanceof ApiRuleError)) throw error;
+      issues.push({
+        code: "invalid_rule",
+        field:
+          collection === desired.name
+            ? `rules.${operation}`
+            : `${collection}.rules.${operation}`,
+        message: `${collection} ${operation} rule: ${error.message}`,
+        offset: error.offset,
+      });
+      return null;
     }
-    const previousFields = new Map(
-      applied.fields.map((field) => [field.name, field]),
+  }
+  for (const operation of editableRuleOperations) {
+    const source = rules[operation];
+    if (
+      source === undefined ||
+      (source ?? undefined) === existingRules[operation]
+    )
+      continue;
+    editedRules.add(operation);
+    const compiled =
+      source === null ? null : checkRule(source, operation, desired.name);
+    if (source !== null && !compiled) continue;
+    const stored =
+      source === null ? null : JSON.stringify({ source, compiled });
+    writes.statements.push(
+      db
+        .prepare(
+          `UPDATE __collections SET ${editableRuleColumns[operation]} = ? WHERE name = ? AND is_system = 0`,
+        )
+        .bind(stored, desired.name),
     );
-    const nextFieldNames = new Set(
-      update.collection.fields.map((field) => field.name),
-    );
-    const visibilityChanged = update.collection.fields.some((field) => {
-      const previous = previousFields.get(field.name);
-      return previous !== undefined && previous.hidden !== field.hidden;
-    });
-    const fieldsRemoved = applied.fields.some(
-      (field) => !nextFieldNames.has(field.name),
-    );
-    if (visibilityChanged || fieldsRemoved) {
-      for (const entry of catalog.collections) {
-        if (entry.isSystem) continue;
-        const sources = entry.name === desired.name ? nextRules : entry.rules;
-        for (const operation of editableRuleOperations) {
-          const source = sources?.[operation];
-          if (source !== undefined)
-            compileApiRule(source, {
-              operation,
-              collection: entry.name,
-              catalog: proposed,
-            });
-        }
+    if (source === null) delete nextRules[operation];
+    else nextRules[operation] = source;
+  }
+  const previousFields = new Map(
+    applied.fields.map((field) => [field.name, field]),
+  );
+  const nextFieldNames = new Set(
+    update.collection.fields.map((field) => field.name),
+  );
+  const visibilityChanged = update.collection.fields.some((field) => {
+    const previous = previousFields.get(field.name);
+    return previous !== undefined && previous.hidden !== field.hidden;
+  });
+  const fieldsRemoved = applied.fields.some(
+    (field) => !nextFieldNames.has(field.name),
+  );
+  if (visibilityChanged || fieldsRemoved) {
+    for (const entry of catalog.collections) {
+      if (entry.isSystem) continue;
+      for (const operation of editableRuleOperations) {
+        if (entry.name === desired.name && editedRules.has(operation)) continue;
+        const source = entry.rules?.[operation];
+        if (source !== undefined) checkRule(source, operation, entry.name);
       }
     }
-  } catch (error) {
-    if (error instanceof ApiRuleError)
-      return {
-        status: "invalid_rule",
-        offset: error.offset,
-        message: error.message,
-      };
-    throw error;
   }
+  if (issues.length) return { status: "invalid_rule", issues };
   if (writes.statements.length === 0) return { status: "invalid" };
   const result = await applySchemaWrites(db, desired, sessionId, writes);
   return result === "applied"

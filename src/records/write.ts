@@ -25,7 +25,7 @@ import {
 type BaseRecord = RecordColumns & Record<string, unknown>;
 type RecordWriteFailure =
   | { status: "missing" | "unauthorized" | "conflict" }
-  | { status: "invalid"; issue: InputIssue };
+  | { status: "invalid"; issues: InputIssue[] };
 type RecordTargetFailure = "record_missing" | "unauthorized" | "conflict";
 type DeleteRecordFailure = RecordTargetFailure | "last_admin";
 export type CreateRecordResult =
@@ -55,7 +55,7 @@ export async function createBaseRecord(
 ): Promise<CreateRecordResult> {
   if (target.kind !== "base") return { status: "missing" };
   const values = parseNewRecordValues(target.fields, input);
-  if ("issue" in values) return { status: "invalid", issue: values.issue };
+  if (values.issues) return { status: "invalid", issues: values.issues };
   return insertCollectionRecord(db, target, values.value, rule);
 }
 
@@ -132,7 +132,7 @@ export async function updateBaseRecord(
 ): Promise<UpdateRecordResult> {
   if (target.kind !== "base") return { status: "missing" };
   const changes = parseRecordUpdate(target.fields, input);
-  if ("issue" in changes) return { status: "invalid", issue: changes.issue };
+  if (changes.issues) return { status: "invalid", issues: changes.issues };
   return writeRecordUpdate(db, target, id, changes.value, rule);
 }
 
@@ -146,10 +146,12 @@ export async function writeRecordUpdate(
   if (changes.length === 0)
     return {
       status: "invalid",
-      issue: {
-        code: "empty_update",
-        message: "Send at least one writable field.",
-      },
+      issues: [
+        {
+          code: "empty_update",
+          message: "Send at least one writable field.",
+        },
+      ],
     };
 
   const { name: table, catalogFields, revision } = target;

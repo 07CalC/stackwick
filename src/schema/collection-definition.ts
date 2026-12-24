@@ -123,27 +123,27 @@ export function parseSchemaApplyIdentity(
   { id, parentRevision }: Record<string, unknown>,
   report?: ReportIssue,
 ): SchemaApplyIdentity | null {
-  if (typeof id !== "string" || id === "root" || !/^[A-Za-z0-9_-]+$/.test(id)) {
+  const validId =
+    typeof id === "string" && id !== "root" && /^[A-Za-z0-9_-]+$/.test(id);
+  const validRevision =
+    typeof parentRevision === "string" &&
+    /^[A-Za-z0-9_-]+$/.test(parentRevision);
+  if (!validId) {
     report?.({
       field: "id",
       code: "invalid_apply_id",
       message:
         "Use a new apply ID containing only letters, digits, underscores, and hyphens; root is reserved.",
     });
-    return null;
   }
-  if (
-    typeof parentRevision !== "string" ||
-    !/^[A-Za-z0-9_-]+$/.test(parentRevision)
-  ) {
+  if (!validRevision) {
     report?.({
       field: "parentRevision",
       code: "invalid_revision",
       message: "Use the revision from the current collection catalog.",
     });
-    return null;
   }
-  return { id, parentRevision };
+  return validId && validRevision ? { id, parentRevision } : null;
 }
 
 function isSchemaName(value: unknown): value is string {
@@ -284,10 +284,20 @@ function parseCatalogFields(
     : defaultCollectionFields(kind);
   const defaultsByName = new Map(defaults.map((field) => [field.name, field]));
   const parsed = new Map<string, FieldDefinition>();
+  const seen = new Set<string>();
+  let invalid = false;
 
   for (const [index, definition] of fields.entries()) {
     const fieldPath = `fields.${index}`;
+    const name =
+      typeof definition === "object" &&
+      definition !== null &&
+      "name" in definition
+        ? definition.name
+        : undefined;
     const field = parseField(definition);
+    const duplicate = typeof name === "string" && seen.has(name);
+    if (typeof name === "string") seen.add(name);
     if (!field) {
       report?.({
         field: fieldPath,
@@ -295,15 +305,17 @@ function parseCatalogFields(
         message:
           "Check the field name, type, and attributes. Any default must satisfy the field checks.",
       });
-      return null;
+      invalid = true;
+      continue;
     }
-    if (parsed.has(field.name)) {
+    if (duplicate) {
       report?.({
         field: fieldPath,
         code: "duplicate_field",
         message: "Use a distinct name for each field.",
       });
-      return null;
+      invalid = true;
+      continue;
     }
     const preset = defaultsByName.get(field.name);
     if (preset) {
@@ -323,7 +335,8 @@ function parseCatalogFields(
           message:
             "Keep the managed field's required type and storage attributes.",
         });
-        return null;
+        invalid = true;
+        continue;
       }
       if (!Object.hasOwn(definition as object, "hidden"))
         field.hidden = preset.hidden;
@@ -345,7 +358,8 @@ function parseCatalogFields(
             message:
               "Keep the password field hidden and specify a positive minimum and a maximum length.",
           });
-          return null;
+          invalid = true;
+          continue;
         }
       }
     } else if (isPrivateAuthField(kind, field.name)) {
@@ -354,27 +368,30 @@ function parseCatalogFields(
         code: "reserved_field",
         message: "This name is reserved for auth credentials.",
       });
-      return null;
+      invalid = true;
+      continue;
     }
     parsed.set(field.name, field);
   }
 
   if (exactFields) {
-    const missing = protectedFields.find(({ name }) => !parsed.has(name));
-    if (missing) {
+    for (const { name } of protectedFields) {
+      if (seen.has(name)) continue;
       report?.({
         field: "fields",
         code: "missing_protected_field",
-        message: `Include the protected ${missing.name} field.`,
+        message: `Include the protected ${name} field.`,
       });
-      return null;
+      invalid = true;
     }
-    return [...parsed.values()];
+    return invalid ? null : [...parsed.values()];
   }
-  return [
-    ...defaults.map((field) => parsed.get(field.name) ?? { ...field }),
-    ...[...parsed.values()].filter(({ name }) => !defaultsByName.has(name)),
-  ];
+  return invalid
+    ? null
+    : [
+        ...defaults.map((field) => parsed.get(field.name) ?? { ...field }),
+        ...[...parsed.values()].filter(({ name }) => !defaultsByName.has(name)),
+      ];
 }
 
 export function parseAppliedRecordFields(
@@ -402,7 +419,7 @@ function isPasswordInputField(
 
 function parseIndex(
   input: unknown,
-  fieldNames: ReadonlySet<string>,
+  fieldNames: ReadonlySet<string> | undefined,
 ): IndexDefinition | null {
   if (!hasOnlyKeys(input, ["name", "fields", "unique"])) return null;
   const { name, fields, unique = false } = input;
@@ -412,7 +429,7 @@ function parseIndex(
     fields.length === 0 ||
     !fields.every(
       (field): field is string =>
-        typeof field === "string" && fieldNames.has(field),
+        typeof field === "string" && (!fieldNames || fieldNames.has(field)),
     ) ||
     new Set(fields).size !== fields.length ||
     typeof unique !== "boolean"
@@ -443,10 +460,9 @@ export function parseCollectionCreate(
     return null;
   }
   const identity = parseSchemaApplyIdentity(input, report);
-  if (!identity) return null;
   const { id: _id, parentRevision: _parent, ...definition } = input;
   const collection = parseCollectionDefinition(definition, { report });
-  return collection ? { ...identity, ...collection } : null;
+  return identity && collection ? { ...identity, ...collection } : null;
 }
 
 export function parseCollectionDefinition(
@@ -465,40 +481,53 @@ export function parseCollectionDefinition(
     return null;
   }
   const { name, kind, fields = [], indexes = [] } = input;
-  if (!isSchemaName(name)) {
+  const validName = isSchemaName(name);
+  const validKind = kind === "base" || kind === "auth";
+  if (!validName) {
     report?.({
       field: "name",
       code: "invalid_name",
       message:
         "Use a non-reserved name starting with a lowercase letter and containing only lowercase letters, digits, and underscores.",
     });
-    return null;
   }
-  if (kind !== "base" && kind !== "auth") {
+  if (!validKind) {
     report?.({
       field: "kind",
       code: "invalid_kind",
       message: 'Choose "base" or "auth".',
     });
-    return null;
   }
-  if (!Array.isArray(fields) || !Array.isArray(indexes)) {
-    report?.({
-      field: !Array.isArray(fields) ? "fields" : "indexes",
-      code: "invalid_array",
-      message: "Send an array of definitions.",
-    });
-    return null;
+  for (const [key, definitions] of [
+    ["fields", fields],
+    ["indexes", indexes],
+  ] as const) {
+    if (!Array.isArray(definitions)) {
+      report?.({
+        field: key,
+        code: "invalid_array",
+        message: `${key} must be an array of definitions.`,
+      });
+    }
   }
 
-  const parsedFields = parseCatalogFields(kind, fields, exactFields, report);
-  if (!parsedFields) return null;
-  const fieldNames = new Set(parsedFields.map(({ name }) => name));
-  if (kind === "auth") fieldNames.delete("password");
+  const parsedFields =
+    validKind && Array.isArray(fields)
+      ? parseCatalogFields(kind, fields, exactFields, report)
+      : null;
+  // Without a valid field list, check index syntax without reporting missing columns.
+  const fieldNames = parsedFields
+    ? new Set(parsedFields.map(({ name }) => name))
+    : undefined;
+  if (kind === "auth") fieldNames?.delete("password");
 
-  const objectNames = new Set([name]);
+  const objectNames = new Set(validName ? [name] : []);
   const parsedIndexes: IndexDefinition[] = [];
-  for (const [position, definition] of indexes.entries()) {
+  let invalidIndex = !Array.isArray(indexes);
+  for (const [position, definition] of (Array.isArray(indexes)
+    ? indexes
+    : []
+  ).entries()) {
     const index = parseIndex(definition, fieldNames);
     if (!index || objectNames.has(index.name)) {
       report?.({
@@ -507,17 +536,20 @@ export function parseCollectionDefinition(
         message:
           "Use a distinct index name and reference at least one existing, indexable field, without duplicates.",
       });
-      return null;
+      invalidIndex = true;
+      continue;
     }
     objectNames.add(index.name);
     parsedIndexes.push(index);
   }
-  return {
-    name,
-    kind,
-    fields: parsedFields,
-    indexes: parsedIndexes,
-  };
+  return validName && validKind && parsedFields && !invalidIndex
+    ? {
+        name,
+        kind,
+        fields: parsedFields,
+        indexes: parsedIndexes,
+      }
+    : null;
 }
 
 export function parseCollectionUpdate(
@@ -527,15 +559,7 @@ export function parseCollectionUpdate(
   report?: ReportIssue,
 ): CollectionUpdate | null {
   if (
-    !hasOnlyKeys(input, [
-      "id",
-      "parentRevision",
-      "fields",
-      "indexes",
-      "rules",
-    ]) ||
-    !Array.isArray(input.fields) ||
-    !Array.isArray(input.indexes)
+    !hasOnlyKeys(input, ["id", "parentRevision", "fields", "indexes", "rules"])
   ) {
     report?.({
       code: "invalid_object",
@@ -546,6 +570,7 @@ export function parseCollectionUpdate(
   }
   const { rules: inputRules } = input;
   const rules: RuleEdits = {};
+  let invalidRules = false;
   if (inputRules !== undefined) {
     if (!hasOnlyKeys(inputRules, [...editableRuleOperations])) {
       report?.({
@@ -553,29 +578,35 @@ export function parseCollectionUpdate(
         code: "invalid_rules",
         message: "Use only list, view, create, update, and delete rule keys.",
       });
-      return null;
-    }
-    for (const operation of editableRuleOperations) {
-      const source = inputRules[operation];
-      if (source === undefined) continue;
-      if (source !== null && typeof source !== "string") {
-        report?.({
-          field: `rules.${operation}`,
-          code: "invalid_rule_type",
-          message: "Send rule source as text, or null to clear it.",
-        });
-        return null;
+      invalidRules = true;
+    } else
+      for (const operation of editableRuleOperations) {
+        const source = inputRules[operation];
+        if (source === undefined) continue;
+        if (source !== null && typeof source !== "string") {
+          report?.({
+            field: `rules.${operation}`,
+            code: "invalid_rule_type",
+            message: "Send rule source as text, or null to clear it.",
+          });
+          invalidRules = true;
+          continue;
+        }
+        rules[operation] = source;
       }
-      rules[operation] = source;
-    }
   }
   const identity = parseSchemaApplyIdentity(input, report);
-  if (!identity) return null;
   const parsed = parseCollectionDefinition(
-    { name, kind, fields: input.fields, indexes: input.indexes },
+    {
+      name,
+      kind,
+      fields: input.fields ?? null,
+      indexes: input.indexes ?? null,
+    },
     { exactFields: true, report },
   );
-  if (!parsed) return null;
+  if (!identity || !parsed || invalidRules || !Array.isArray(input.fields))
+    return null;
   const schema = { ...identity, ...parsed };
   const explicitVisibility = new Set<string>();
   for (const field of input.fields) {

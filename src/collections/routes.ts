@@ -78,9 +78,9 @@ collectionRoutes.post(
 
       const body = await readJson(context);
       if (!body) return apiError(context, "invalid_json");
-      let details: InputIssue | undefined;
+      const details: InputIssue[] = [];
       const report = (issue: InputIssue) => {
-        details = issue;
+        details.push(issue);
       };
       if (context.req.query("format") === "snapshot") {
         const snapshot = parseCollectionSnapshotImport(body.value, report);
@@ -138,13 +138,13 @@ collectionRoutes.patch("/:collection", limitCreateBody, async (context) => {
       });
     const body = await readJson(context);
     if (!body) return apiError(context, "invalid_json");
-    let details: InputIssue | undefined;
+    const details: InputIssue[] = [];
     const desired = parseCollectionUpdate(
       name,
       body.value,
       catalog.collections[0]?.kind ?? "base",
       (issue) => {
-        details = issue;
+        details.push(issue);
       },
     );
     if (!desired) return apiError(context, "invalid_collection", { details });
@@ -172,8 +172,8 @@ collectionRoutes.patch("/:collection", limitCreateBody, async (context) => {
         });
       case "invalid_rule":
         return apiError(context, "invalid_rule", {
-          offset: result.offset,
-          message: result.message,
+          offset: result.issues[0]?.offset,
+          details: result.issues,
         });
       case "missing":
         return apiError(context, "collection_not_found");
@@ -195,7 +195,7 @@ collectionRoutes.post(
     const body = await readJson(context);
     if (!body) return apiError(context, "invalid_json");
     const credentials = parseCredentials(body.value);
-    if ("issue" in credentials) return apiError(context, "invalid_credentials");
+    if (credentials.issues) return apiError(context, "invalid_credentials");
 
     try {
       const session = await loginCollectionAccount(

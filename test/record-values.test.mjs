@@ -38,21 +38,34 @@ test("field attributes supply create defaults and validate explicit values", () 
     null,
   ]);
   assert.equal(
-    parseNewRecordValues(fields, { status: null }).issue.code,
+    parseNewRecordValues(fields, { status: null }).issues[0].code,
     "required",
   );
   assert.equal(
-    parseNewRecordValues(fields, { status: "unknown" }).issue.code,
+    parseNewRecordValues(fields, { status: "unknown" }).issues[0].code,
     "not_allowed",
   );
   assert.equal(
-    parseNewRecordValues(fields, { quantity: 101 }).issue.code,
+    parseNewRecordValues(fields, { quantity: 101 }).issues[0].code,
     "max",
   );
   assert.deepEqual(parseRecordUpdate(fields, { quantity: 100 }).value, [
     ["quantity", 100],
   ]);
-  assert.equal(parseRecordUpdate(fields, { quantity: 0 }).issue.code, "min");
+  assert.equal(
+    parseRecordUpdate(fields, { quantity: 0 }).issues[0].code,
+    "min",
+  );
+  assert.deepEqual(
+    parseNewRecordValues(fields, { status: "x", quantity: 0 }).issues.map(
+      ({ field, code }) => [field, code],
+    ),
+    [
+      ["status", "not_allowed"],
+      ["status", "min_length"],
+      ["quantity", "min"],
+    ],
+  );
   assert.equal(create([{ ...status, default: "unknown" }]), null);
   assert.equal(create([{ ...status, checks: { min: 1 } }]), null);
   assert.equal(create([{ ...quantity, checks: { min: 5, max: 2 } }]), null);
@@ -86,6 +99,6 @@ test("record creation validates scalar values and normalizes nullable fields", (
     { ...record, title: null },
     { ...record, updated_at: "custom" },
   ]) {
-    assert.ok(parseNewRecordValues(fields, invalid).issue);
+    assert.ok(parseNewRecordValues(fields, invalid).issues.length);
   }
 });

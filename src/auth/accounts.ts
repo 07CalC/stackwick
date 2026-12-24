@@ -8,7 +8,7 @@ import {
   publicRecordFields,
   type RecordColumns,
 } from "../records/projection";
-import { parseNewRecordValues, parseRecordChanges } from "../records/values";
+import type { RecordFieldValue, StoredRecordValue } from "../records/values";
 import {
   type CreateRecordResult,
   insertCollectionRecord,
@@ -33,26 +33,23 @@ export interface AccountCredentials {
 
 export interface AccountCreateInput {
   credentials: AccountCredentials;
-  fields: Record<string, unknown>;
+  values: StoredRecordValue[];
 }
 
 export interface AccountUpdateInput {
   credentials: { email?: string; password?: string };
-  fields: Record<string, unknown>;
+  changes: RecordFieldValue[];
 }
 
 export async function createAuthAccount(
   db: CollectionSchemaDatabase,
   target: WritableRecordCollection,
-  { credentials, fields }: AccountCreateInput,
+  { credentials, values }: AccountCreateInput,
   rule: CompiledRecordRule,
 ): Promise<CreateRecordResult> {
   if (target.kind !== "auth") return { status: "missing" };
-  const values = parseNewRecordValues(target.fields, fields);
-  if ("issue" in values) return { status: "invalid", issue: values.issue };
-
   const verifier = await createPasswordVerifier(credentials.password);
-  return insertCollectionRecord(db, target, values.value, rule, [
+  return insertCollectionRecord(db, target, values, rule, [
     ["email", credentials.email],
     ["password_verifier", verifier],
   ]);
@@ -62,14 +59,10 @@ export async function updateAuthAccount(
   db: CollectionSchemaDatabase,
   target: WritableRecordCollection,
   id: string,
-  { credentials, fields }: AccountUpdateInput,
+  { credentials, changes }: AccountUpdateInput,
   rule: RecordPolicy,
 ): Promise<UpdateRecordResult> {
   if (target.kind !== "auth") return { status: "missing" };
-  const parsed = parseRecordChanges(target.fields, fields);
-  if ("issue" in parsed) return { status: "invalid", issue: parsed.issue };
-  const changes = parsed.value;
-
   if (credentials.email !== undefined)
     changes.push(["email", credentials.email]);
   if (credentials.password !== undefined) {

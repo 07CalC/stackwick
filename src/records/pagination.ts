@@ -4,6 +4,8 @@ export interface RecordPage {
   offset: number;
 }
 
+import type { InputIssue, InputResult } from "../validation";
+
 function positiveInteger(value: string): number | null {
   if (!/^\d+$/.test(value)) return null;
   const number = Number(value);
@@ -16,32 +18,30 @@ export function parseRecordPage(
 ): InputResult<RecordPage> {
   const number = positiveInteger(page ?? "1");
   const size = positiveInteger(perPage ?? "25");
+  const issues: InputIssue[] = [];
   if (number === null)
-    return {
-      issue: {
-        field: "page",
-        code: "invalid_page",
-        message: "Use a positive safe integer.",
-      },
-    };
+    issues.push({
+      field: "page",
+      code: "invalid_page",
+      message: "Page must be a positive safe integer.",
+    });
   if (size === null || size > 100)
-    return {
-      issue: {
-        field: "perPage",
-        code: "invalid_page_size",
-        message: "Use an integer from 1 to 100.",
-      },
-    };
+    issues.push({
+      field: "perPage",
+      code: "invalid_page_size",
+      message: "Per page must be an integer from 1 to 100.",
+    });
+  if (number === null || size === null || size > 100) return { issues };
   const offset = (number - 1) * size;
   if (!Number.isSafeInteger(offset))
     return {
-      issue: {
-        field: "page",
-        code: "page_out_of_range",
-        message: "Use a smaller page number.",
-      },
+      issues: [
+        {
+          field: "page",
+          code: "page_out_of_range",
+          message: "Use a smaller page number.",
+        },
+      ],
     };
   return { value: { page: number, perPage: size, offset } };
 }
-
-import type { InputResult } from "../validation";

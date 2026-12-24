@@ -73,8 +73,8 @@ recordRoutes.get("/:collection/records", async (context) => {
       context.req.query("page"),
       context.req.query("perPage"),
     );
-    if ("issue" in page) {
-      return apiError(context, "invalid_pagination", { details: page.issue });
+    if (page.issues) {
+      return apiError(context, "invalid_pagination", { details: page.issues });
     }
     const result = await listCollectionRecords(
       getRecordRequest(context),
