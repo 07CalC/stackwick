@@ -160,12 +160,26 @@ collectionRoutes.patch(
             parentRevision: _parentRevision,
             ...definition
           } = result.collection;
-          return context.json({ collection: definition, revision: id });
+          const rules =
+            Object.keys(result.rules).length > 0 ? { rules: result.rules } : {};
+          return context.json({
+            collection: { ...definition, ...rules },
+            revision: id,
+          });
         }
         case "conflict":
           return context.json({ error: "schema_conflict" }, 409);
         case "invalid":
           return context.json({ error: "invalid_collection" }, 400);
+        case "invalid_rule":
+          return context.json(
+            {
+              error: "invalid_rule",
+              offset: result.offset,
+              message: result.message,
+            },
+            400,
+          );
         case "missing":
           return context.json({ error: "collection_not_found" }, 404);
         case "unauthorized":

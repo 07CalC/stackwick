@@ -34,6 +34,7 @@ export interface CollectionSchema
 export interface CollectionUpdate {
   schema: CollectionSchema;
   explicitVisibility: ReadonlySet<string>;
+  rules: ReadRuleEdits;
 }
 
 const builtInFields = ["id", "created_at", "updated_at"];
@@ -247,20 +248,37 @@ export function parseCollectionUpdate(
   kind: CollectionDefinition["kind"],
 ): CollectionUpdate | null {
   if (
-    !hasOnlyKeys(input, ["id", "parentRevision", "fields", "indexes"]) ||
+    !hasOnlyKeys(input, [
+      "id",
+      "parentRevision",
+      "fields",
+      "indexes",
+      "rules",
+    ]) ||
     !Array.isArray(input.fields) ||
     !Array.isArray(input.indexes)
   ) {
     return null;
   }
-  const schema = parseCollectionCreate({ ...input, name, kind });
+  const { rules: inputRules, ...definition } = input;
+  const rules: ReadRuleEdits = {};
+  if (inputRules !== undefined) {
+    if (!hasOnlyKeys(inputRules, ["list", "view"])) return null;
+    for (const operation of ["list", "view"] as const) {
+      const source = inputRules[operation];
+      if (source === undefined) continue;
+      if (source !== null && typeof source !== "string") return null;
+      rules[operation] = source;
+    }
+  }
+  const schema = parseCollectionCreate({ ...definition, name, kind });
   if (!schema) return null;
   const explicitVisibility = new Set<string>();
   for (const [index, field] of schema.fields.entries()) {
     if (Object.hasOwn(input.fields[index], "hidden"))
       explicitVisibility.add(field.name);
   }
-  return { schema, explicitVisibility };
+  return { schema, explicitVisibility, rules };
 }
 
 function compileColumn(field: FieldDefinition): string {
@@ -317,6 +335,7 @@ export function compileCollectionUpdate(
   current: CollectionSchema,
   desired: CollectionSchema,
   mode: "edit" | "snapshot" = "edit",
+  allowUnchanged = false,
 ): {
   collection: CollectionSchema;
   statements: string[];
@@ -350,6 +369,7 @@ export function compileCollectionUpdate(
     !indexes ||
     fields.some((field) => field.required) ||
     (!preserveUnmentioned &&
+      !allowUnchanged &&
       !visibilityChanged &&
       fields.length + indexes.length === 0)
   )
@@ -371,3 +391,5 @@ export function compileCollectionUpdate(
     indexNames: indexes.map((index) => index.name),
   };
 }
+
+import type { ReadRuleEdits } from "../authorization/read-rule-storage";

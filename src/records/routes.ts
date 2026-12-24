@@ -29,10 +29,15 @@ const recordRoutes = new Hono<RecordRouteEnvironment>();
 recordRoutes.use("*", async (context, next) => {
   context.header("Cache-Control", "no-store");
   try {
-    const token = readBearerToken(context.req.header("Authorization"));
+    const authorization = context.req.header("Authorization");
+    const token = readBearerToken(authorization);
     const session = token
       ? await resolveRequestSession(context.env.DB, token)
       : null;
+    if (authorization !== undefined && !session) {
+      context.header("WWW-Authenticate", "Bearer");
+      return context.json({ error: "unauthorized" }, 401);
+    }
     context.set("recordRequest", { db: context.env.DB, session });
   } catch {
     context.set("recordRequest", null);

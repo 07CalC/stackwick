@@ -102,6 +102,150 @@ test("the Worker serves the dashboard SPA and its same-origin assets at /_/", as
   }
 });
 
+test("saved read rules scope rows and pagination totals to their owner", async (t) => {
+  const persist = await mkdtemp(join(tmpdir(), "stackwick-read-rules-"));
+  t.after(() => rm(persist, { recursive: true, force: true }));
+  await applyLocalMigrations(persist);
+  const admin = {
+    email: "admin@example.test",
+    password: "test admin password",
+  };
+  await seedAdmin(persist, { ...admin, name: "Operator" });
+  const worker = await startLocalWorker(persist);
+  t.after(() => worker.dispose());
+  const origin = await worker.url;
+  const request = (method, path, token, body) =>
+    worker.fetch(new URL(`/api/collections${path}`, origin), {
+      method,
+      headers: {
+        ...(token && { Authorization: `Bearer ${token}` }),
+        ...(body && { "Content-Type": "application/json" }),
+      },
+      body: body && JSON.stringify(body),
+    });
+  const login = async (collection, credentials) => {
+    const response = await request(
+      "POST",
+      `/${collection}/auth-with-password`,
+      null,
+      credentials,
+    );
+    assert.equal(response.status, 200);
+    return (await response.json()).token;
+  };
+  const token = await login("__admins", admin);
+  const fields = [{ name: "owner_id", type: "text", required: true }];
+  assert.equal(
+    (
+      await request("POST", "", token, {
+        id: "users",
+        parentRevision: "root",
+        name: "users",
+        kind: "auth",
+      })
+    ).status,
+    201,
+  );
+  assert.equal(
+    (
+      await request("POST", "", token, {
+        id: "notes",
+        parentRevision: "users",
+        name: "notes",
+        kind: "base",
+        fields,
+      })
+    ).status,
+    201,
+  );
+  const setupUser = async (name) => {
+    const credentials = {
+      email: `${name}@example.test`,
+      password: "test account password",
+    };
+    const account = await request("POST", "/users/records", token, credentials);
+    assert.equal(account.status, 201);
+    const note = await request("POST", "/notes/records", token, {
+      owner_id: (await account.json()).id,
+    });
+    assert.equal(note.status, 201);
+    return {
+      token: await login("users", credentials),
+      note: (await note.json()).id,
+    };
+  };
+  const alice = await setupUser("alice");
+  const bob = await setupUser("bob");
+  const rule = '@auth.collection = "users" && @record.owner_id = @auth.id';
+  const save = (id, parentRevision, rules) =>
+    request("PATCH", "/notes", token, {
+      id,
+      parentRevision,
+      fields,
+      indexes: [],
+      rules,
+    });
+  assert.equal(
+    (await request("GET", "/notes/records", alice.token)).status,
+    401,
+  );
+  assert.equal(
+    (await save("owner-rules", "notes", { list: rule, view: rule })).status,
+    200,
+  );
+  const catalog = await request("GET", "/notes", token);
+  assert.deepEqual((await catalog.json()).collection.rules, {
+    list: rule,
+    view: rule,
+  });
+  for (const [owner, other] of [
+    [alice, bob],
+    [bob, alice],
+  ]) {
+    const page = await request("GET", "/notes/records?perPage=1", owner.token);
+    assert.equal(page.status, 200);
+    const { totalItems, totalPages, items } = await page.json();
+    assert.deepEqual(
+      [totalItems, totalPages, items.map(({ id }) => id)],
+      [1, 1, [owner.note]],
+    );
+    assert.equal(
+      (await request("GET", `/notes/records/${owner.note}`, owner.token))
+        .status,
+      200,
+    );
+    assert.equal(
+      (await request("GET", `/notes/records/${other.note}`, owner.token))
+        .status,
+      404,
+    );
+  }
+  assert.equal(
+    (await (await request("GET", "/notes/records", token)).json()).totalItems,
+    2,
+  );
+  assert.equal(
+    (
+      await save("invalid-rule", "owner-rules", {
+        list: "@record.unknown = true",
+      })
+    ).status,
+    400,
+  );
+  assert.equal(
+    (await save("clear-list", "owner-rules", { list: null })).status,
+    200,
+  );
+  assert.equal(
+    (await request("GET", "/notes/records", alice.token)).status,
+    401,
+  );
+  assert.equal(
+    (await request("GET", `/notes/records/${alice.note}`, alice.token)).status,
+    200,
+  );
+});
+
 test("collection record creation requires a live admin session for every collection", async (t) => {
   const persist = await mkdtemp(join(tmpdir(), "stackwick-create-"));
   t.after(() => rm(persist, { recursive: true, force: true }));

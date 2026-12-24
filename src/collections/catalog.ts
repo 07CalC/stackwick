@@ -12,6 +12,7 @@ export interface CatalogCollection {
   isSystem: boolean;
   fields: Record<string, unknown>[];
   indexes: Record<string, unknown>[];
+  rules?: ReadRuleSources;
 }
 
 export interface WritableRecordCollection {
@@ -31,6 +32,8 @@ type CatalogRow = { revision: string } & (
       is_system: number;
       fields: string;
       indexes: string;
+      list_source: string | null;
+      view_source: string | null;
     }
 );
 
@@ -42,7 +45,9 @@ export async function readCollectionCatalog(
   const { results } = await db
     .prepare(`
       SELECT state.revision, collection.name, collection.kind,
-        collection.is_system, collection.fields, collection.indexes
+        collection.is_system, collection.fields, collection.indexes,
+        json_extract(collection.list_rule, '$.source') AS list_source,
+        json_extract(collection.view_rule, '$.source') AS view_source
       FROM (SELECT ${currentSchemaRevisionSql} AS revision) AS state
       LEFT JOIN __collections AS collection ON (? IS NULL OR collection.name = ?)
       ORDER BY collection.name
@@ -55,15 +60,55 @@ export async function readCollectionCatalog(
   const collections: CatalogCollection[] = [];
   for (const row of results) {
     if (row.name === null) continue;
+    const rules: ReadRuleSources = {};
+    if (typeof row.list_source === "string") rules.list = row.list_source;
+    if (typeof row.view_source === "string") rules.view = row.view_source;
     collections.push({
       name: row.name,
       kind: row.kind,
       isSystem: row.is_system === 1,
       fields: JSON.parse(row.fields),
       indexes: JSON.parse(row.indexes),
+      ...(Object.keys(rules).length > 0 && { rules }),
     });
   }
   return { revision: state.revision, collections };
+}
+
+export async function readRecordCollectionWithRule(
+  db: Pick<CollectionSchemaDatabase, "prepare">,
+  name: string,
+  operation: ReadOperation,
+): Promise<(WritableRecordCollection & { rule: string | null }) | null> {
+  const row = await db
+    .prepare(`
+    SELECT name, kind, is_system, fields, ${readRuleColumns[operation]} AS rule,
+      ${currentSchemaRevisionSql} AS revision
+    FROM __collections WHERE name = ?
+  `)
+    .bind(name)
+    .first<{
+      name: string;
+      kind: CatalogCollection["kind"];
+      is_system: number;
+      fields: string;
+      rule: string | null;
+      revision: string;
+    }>();
+  if (!row) return null;
+  const isSystem = row.is_system === 1;
+  if (!isCatalogTableName(row.name, isSystem))
+    throw new Error("Invalid applied collection name");
+  const catalogFields = JSON.parse(row.fields);
+  return {
+    name: row.name,
+    kind: row.kind,
+    isSystem,
+    fields: parseWritableRecordFields(row.kind, catalogFields),
+    catalogFields,
+    revision: row.revision,
+    rule: row.rule,
+  };
 }
 
 export async function readWritableRecordCollection(
@@ -88,3 +133,9 @@ export async function readWritableRecordCollection(
     revision,
   };
 }
+
+import {
+  type ReadOperation,
+  type ReadRuleSources,
+  readRuleColumns,
+} from "../authorization/read-rule-storage";

@@ -1,4 +1,10 @@
 import { type AdminDatabase, liveAdminSessions } from "../auth/admins";
+import { compileApiRule } from "../authorization/api-rule-compiler";
+import { ApiRuleError } from "../authorization/api-rule-lexer";
+import {
+  type ReadRuleSources,
+  readRuleColumns,
+} from "../authorization/read-rule-storage";
 import { readCollectionCatalog } from "../collections/catalog";
 import {
   type CollectionSchema,
@@ -6,6 +12,7 @@ import {
   compileCollection,
   compileCollectionUpdate,
   parseCollectionCreate,
+  parseWritableRecordFields,
   type SchemaApplyIdentity,
 } from "./collection-definition";
 import { currentSchemaRevisionSql } from "./revision";
@@ -85,12 +92,13 @@ export async function applyCollection(
 }
 
 type UpdateResult =
-  | { status: "updated"; collection: CollectionSchema }
+  | { status: "updated"; collection: CollectionSchema; rules: ReadRuleSources }
+  | { status: "invalid_rule"; offset: number; message: string }
   | { status: "missing" | "invalid" | SchemaConflict };
 
 export async function updateCollection(
   db: CollectionSchemaDatabase,
-  { schema: desired, explicitVisibility }: CollectionUpdate,
+  { schema: desired, explicitVisibility, rules }: CollectionUpdate,
   sessionId: string,
 ): Promise<UpdateResult> {
   const current = await db
@@ -127,7 +135,7 @@ export async function updateCollection(
   const existingVisibility = new Map(
     applied.fields.map(({ name, hidden }) => [name, hidden]),
   );
-  const update = compileCollectionUpdate(applied, {
+  const next = {
     ...desired,
     fields: desired.fields.map((field) =>
       explicitVisibility.has(field.name)
@@ -137,17 +145,97 @@ export async function updateCollection(
             hidden: existingVisibility.get(field.name) ?? field.hidden,
           },
     ),
-  });
+  };
+  const schemaUpdate = compileCollectionUpdate(applied, next);
+  const update =
+    schemaUpdate ??
+    (Object.keys(rules).length > 0
+      ? compileCollectionUpdate(applied, next, "edit", true)
+      : null);
   if (!update) return { status: "invalid" };
 
-  const result = await applySchemaWrites(
-    db,
-    desired,
-    sessionId,
-    updateCollectionWrites(db, update),
-  );
+  const catalog = await readCollectionCatalog(db);
+  if (catalog.revision !== desired.parentRevision)
+    return { status: "conflict" };
+  const existingRules =
+    catalog.collections.find(({ name }) => name === desired.name)?.rules ?? {};
+  const nextRules = { ...existingRules };
+  const proposed = catalog.collections.map((entry) => ({
+    ...entry,
+    fields:
+      entry.name === desired.name
+        ? update.collection.fields
+        : parseWritableRecordFields(entry.kind, entry.fields),
+  }));
+  const writes = schemaUpdate
+    ? updateCollectionWrites(db, schemaUpdate)
+    : ({
+        statements: [],
+        newObjects: [],
+        newCollections: [],
+      } satisfies SchemaWrites);
+  try {
+    for (const operation of ["list", "view"] as const) {
+      const source = rules[operation];
+      if (
+        source === undefined ||
+        (source ?? undefined) === existingRules[operation]
+      )
+        continue;
+      const stored =
+        source === null
+          ? null
+          : JSON.stringify({
+              source,
+              compiled: compileApiRule(source, {
+                operation,
+                collection: desired.name,
+                catalog: proposed,
+              }),
+            });
+      writes.statements.push(
+        db
+          .prepare(
+            `UPDATE __collections SET ${readRuleColumns[operation]} = ? WHERE name = ? AND is_system = 0`,
+          )
+          .bind(stored, desired.name),
+      );
+      if (source === null) delete nextRules[operation];
+      else nextRules[operation] = source;
+    }
+    if (
+      applied.fields.some(
+        (field, index) =>
+          field.hidden !== update.collection.fields[index].hidden,
+      )
+    ) {
+      for (const entry of catalog.collections) {
+        if (entry.isSystem) continue;
+        const sources = entry.name === desired.name ? nextRules : entry.rules;
+        for (const operation of ["list", "view"] as const) {
+          const source = sources?.[operation];
+          if (source !== undefined)
+            compileApiRule(source, {
+              operation,
+              collection: entry.name,
+              catalog: proposed,
+            });
+        }
+      }
+    }
+  } catch (error) {
+    if (error instanceof ApiRuleError)
+      return {
+        status: "invalid_rule",
+        offset: error.offset,
+        message: error.message,
+      };
+    throw error;
+  }
+  if (writes.statements.length === 0) return { status: "invalid" };
+  const result = await applySchemaWrites(db, desired, sessionId, writes);
   return result === "applied"
-    ? { status: "updated", collection: update.collection }
+    ? { status: "updated", collection: update.collection, rules: nextRules }
     : { status: result };
 }
 

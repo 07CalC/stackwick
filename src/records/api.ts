@@ -8,8 +8,12 @@ import {
   type CompiledRecordRule,
   compileRecordOperationRule,
   type RecordOperation,
+  resolveReadPolicy,
 } from "../authorization/record-rules";
-import { readWritableRecordCollection } from "../collections/catalog";
+import {
+  readRecordCollectionWithRule,
+  readWritableRecordCollection,
+} from "../collections/catalog";
 import type { CollectionSchemaDatabase } from "../schema/apply-collection";
 import type { RecordPage } from "./pagination";
 import type { RecordColumns } from "./projection";
@@ -104,10 +108,19 @@ export async function listCollectionRecords(
   collectionName: string,
   page: RecordPage,
 ): Promise<RecordApiResult<RecordList>> {
-  const rule = authorize(request, collectionName, "list");
+  const target = await readRecordCollectionWithRule(
+    request.db,
+    collectionName,
+    "list",
+  );
+  if (!target)
+    return failure(
+      authorize(request, collectionName, "list")
+        ? "collection_not_found"
+        : "unauthorized",
+    );
+  const rule = resolveReadPolicy(request.session, target);
   if (!rule) return failure("unauthorized");
-  const target = await readWritableRecordCollection(request.db, collectionName);
-  if (!target) return failure("collection_not_found");
 
   const result = await readCollectionRecords(request.db, target, page, rule);
   if (result === "schema_conflict") return failure("schema_conflict");
@@ -120,10 +133,19 @@ export async function viewCollectionRecord(
   collectionName: string,
   id: string,
 ): Promise<RecordApiResult<CollectionRecord>> {
-  const rule = authorize(request, collectionName, "view");
+  const target = await readRecordCollectionWithRule(
+    request.db,
+    collectionName,
+    "view",
+  );
+  if (!target)
+    return failure(
+      authorize(request, collectionName, "view")
+        ? "collection_not_found"
+        : "unauthorized",
+    );
+  const rule = resolveReadPolicy(request.session, target);
   if (!rule) return failure("unauthorized");
-  const target = await readWritableRecordCollection(request.db, collectionName);
-  if (!target) return failure("collection_not_found");
 
   const result = await readCollectionRecord(request.db, target, id, rule);
   if (result === "schema_conflict") return failure("schema_conflict");

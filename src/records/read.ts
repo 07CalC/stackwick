@@ -1,4 +1,4 @@
-import type { CompiledRecordRule } from "../authorization/record-rules";
+import type { RecordReadPolicy } from "../authorization/record-rules";
 import type { WritableRecordCollection } from "../collections/catalog";
 import type { CollectionSchemaDatabase } from "../schema/apply-collection";
 import { currentSchemaRevisionSql } from "../schema/revision";
@@ -33,30 +33,30 @@ export async function listCollectionRecords(
   db: CollectionSchemaDatabase,
   target: WritableRecordCollection,
   { page, perPage, offset }: RecordPage,
-  rule: CompiledRecordRule,
+  { gate, filter }: RecordReadPolicy,
 ): Promise<RecordList | "schema_conflict" | "unauthorized"> {
   const { table, columns, fields } = recordSelection(target);
   const revision = target.revision;
   const [state, count, records] = await db.batch([
     db
       .prepare(
-        `SELECT ${currentSchemaRevisionSql} AS revision, (${rule.sql}) AS authorized`,
+        `SELECT ${currentSchemaRevisionSql} AS revision, (${gate.sql}) AS authorized`,
       )
-      .bind(...rule.bindings),
+      .bind(...gate.bindings),
     db
       .prepare(
-        `SELECT count(*) AS totalItems, ${currentSchemaRevisionSql} AS revision
-         FROM "${table}" WHERE ${rule.sql}`,
+        `SELECT count(*) AS totalItems FROM "${table}" AS rule_record
+         WHERE ${currentSchemaRevisionSql} = ? AND (${gate.sql}) AND (${filter.sql})`,
       )
-      .bind(...rule.bindings),
+      .bind(revision, ...gate.bindings, ...filter.bindings),
     db
       .prepare(`
-        SELECT ${columns} FROM "${table}"
-        WHERE ${currentSchemaRevisionSql} = ? AND ${rule.sql}
+        SELECT ${columns} FROM "${table}" AS rule_record
+        WHERE ${currentSchemaRevisionSql} = ? AND (${gate.sql}) AND (${filter.sql})
         ORDER BY created_at DESC, id ASC
         LIMIT ? OFFSET ?
       `)
-      .bind(revision, ...rule.bindings, perPage, offset),
+      .bind(revision, ...gate.bindings, ...filter.bindings, perPage, offset),
   ]);
   const current = state.results[0] as
     | { revision: string; authorized: number }
@@ -65,12 +65,8 @@ export async function listCollectionRecords(
   if (!current.authorized) return "unauthorized";
   if (current.revision !== revision) return "schema_conflict";
 
-  const totals = count.results[0] as
-    | { totalItems: number; revision: string }
-    | undefined;
+  const totals = count.results[0] as { totalItems: number } | undefined;
   if (!totals) throw new Error("Record count is unavailable");
-  // A schema save may have changed which columns can be returned.
-  if (totals.revision !== revision) return "schema_conflict";
   const { totalItems } = totals;
   const items = (records.results as ProjectedRecord[]).map((row) =>
     projectCollectionRecord(fields, row),
@@ -88,7 +84,7 @@ export async function viewCollectionRecord(
   db: CollectionSchemaDatabase,
   target: WritableRecordCollection,
   id: string,
-  rule: CompiledRecordRule,
+  { gate, filter }: RecordReadPolicy,
 ): Promise<
   ProjectedRecord | "record_not_found" | "schema_conflict" | "unauthorized"
 > {
@@ -97,15 +93,15 @@ export async function viewCollectionRecord(
   const [state, records] = await db.batch([
     db
       .prepare(
-        `SELECT ${currentSchemaRevisionSql} AS revision, (${rule.sql}) AS authorized`,
+        `SELECT ${currentSchemaRevisionSql} AS revision, (${gate.sql}) AS authorized`,
       )
-      .bind(...rule.bindings),
+      .bind(...gate.bindings),
     db
       .prepare(`
-        SELECT ${columns} FROM "${table}"
-        WHERE id = ? AND ${currentSchemaRevisionSql} = ? AND ${rule.sql}
+        SELECT ${columns} FROM "${table}" AS rule_record
+        WHERE id = ? AND ${currentSchemaRevisionSql} = ? AND (${gate.sql}) AND (${filter.sql})
       `)
-      .bind(id, revision, ...rule.bindings),
+      .bind(id, revision, ...gate.bindings, ...filter.bindings),
   ]);
   // Check visibility at the same database snapshot as the record lookup.
   const current = state.results[0] as

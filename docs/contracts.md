@@ -9,7 +9,7 @@ A collection has a name, a kind, typed field definitions, and managed indexes. T
 | Base | Application data | Record CRUD |
 | Auth | Accounts scoped to the collection | Record CRUD, email/password login, `me`, logout |
 
-Every record route applies to every collection in the catalog, including auth collections and system collections such as `__admins`. Collection kind and fixed access rules determine invariants and authorization; they do not select a separate route or method.
+Every record route applies to every collection in the catalog, including auth collections and system collections such as `__admins`. Collection kind and access rules determine invariants and authorization; they do not select a separate route or method.
 
 | Route | Method | Operation |
 | --- | --- | --- |
@@ -30,13 +30,13 @@ Every record route applies to every collection in the catalog, including auth co
 
 ### List records
 
-`GET /api/collections/:collection/records` requires a live admin session and works for every collection, including system collections. It accepts positive integer `page` and `perPage` query parameters, defaulting to `1` and `25`. Page size is limited to `100`. Invalid pagination yields `400`. An unknown collection yields `404`.
+`GET /api/collections/:collection/records` applies the stored `list` rule before counting and pagination. An unset rule or a system collection requires a live superuser session. Live superusers bypass application rules. It accepts positive integer `page` and `perPage` query parameters, defaulting to `1` and `25`. Page size is limited to `100`. Invalid pagination yields `400`. Unknown collections yield `404` for superusers and `401` for other callers.
 
 The response is `{ page, perPage, totalItems, totalPages, items }`. `items` holds the projected records. A page beyond the last page returns an empty `items` array and the collection's totals. An empty collection has zero total pages. A schema save that overlaps the list request can yield `409`. Retry the list against the updated schema.
 
 ### View a record
 
-`GET /api/collections/:collection/records/:id` requires a live admin session and works for every collection, including system collections. It returns `200` with the projected record. An unknown collection or record yields `404` with `collection_not_found` or `record_not_found`, respectively. A schema save that overlaps the lookup can yield `409`. Retry the lookup against the updated schema.
+`GET /api/collections/:collection/records/:id` applies the stored `view` rule. An unset rule or a system collection requires a live superuser session. Live superusers bypass application rules. A visible record returns `200` with the projected record; a missing or rule-hidden record returns `404` with `record_not_found`. Unknown collections yield `404` for superusers and `401` for other callers. A schema save that overlaps the lookup can yield `409`. Retry against the updated schema.
 
 ### Update a record
 
