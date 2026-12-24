@@ -11,17 +11,16 @@ Errors use the HTTP status described below and have `data: null`. For example:
   "data": null,
   "error": {
     "code": "invalid_credentials",
-    "message": "Check the account credentials.",
-    "details": {
+    "message": ["Password must be at least 6 characters."],
+    "details": [{
       "code": "min_length",
-      "field": "password",
-      "message": "Must be at least 6 characters."
-    }
+      "field": "password"
+    }]
   }
 }
 ```
 
-Clients can branch on `error.code` and `error.details.code` and display the accompanying messages. When present, `details` identifies the first validation failure. Its optional `field` is a field name or a dotted path such as `snapshot.collections.0.fields.1`. An `invalid_rule` error can include `error.offset`. Sign-in failures stay generic, and responses do not echo submitted field values or internal database errors.
+`error.message` is always a nonempty array of strings, even when there is only one error. Validation reports independent issues together without adding a generic summary. When `error.details` is present, each `details[i]` gives the machine-readable code for `message[i]` and can include a field name or a dotted path such as `snapshot.collections.0.fields.1`. Rule diagnostics can include a source offset per detail; `error.offset` is the first rule error's offset. The Worker stops checks that depend on invalid input rather than guessing at further errors. Sign-in failures stay generic, and responses do not echo submitted field values or internal database errors.
 
 Record field checks use detail codes `required`, `invalid_type`, `not_allowed`, `min`, `max`, `min_length`, and `max_length`. Unknown and server-managed fields share `field_not_writable`; an empty record update uses `empty_update`.
 
