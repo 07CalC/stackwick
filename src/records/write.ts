@@ -1,4 +1,7 @@
-import type { CompiledRecordRule } from "../authorization/record-rules";
+import type {
+  CompiledRecordRule,
+  RecordPolicy,
+} from "../authorization/record-rules";
 import type { WritableRecordCollection } from "../collections/catalog";
 import type { CollectionSchemaDatabase } from "../schema/apply-collection";
 import type { FieldDefinition } from "../schema/collection-definition";
@@ -118,7 +121,7 @@ export async function updateBaseRecord(
   target: WritableRecordCollection,
   id: string,
   input: unknown,
-  rule: CompiledRecordRule,
+  rule: RecordPolicy,
 ): Promise<UpdateRecordResult> {
   if (target.kind !== "base") return { status: "missing" };
   const changes = parseRecordUpdate(target.fields, input);
@@ -131,16 +134,32 @@ export async function writeRecordUpdate(
   target: WritableRecordCollection,
   id: string,
   changes: readonly RecordFieldValue[],
-  rule: CompiledRecordRule,
+  { gate, filter }: RecordPolicy,
 ): Promise<UpdateRecordResult> {
   if (changes.length === 0) return { status: "invalid" };
 
   const { name: table, fields, catalogFields, revision } = target;
-  const columns = changes.map(([name]) => `"${name}"`).join(", ");
   const values = changes.map(([, value]) => value);
-  // Use one JSON binding even when the patch updates a wide table.
-  const projectedValues = changes.map(
-    (_, index) => `json_extract(input_json, '$[${index}]')`,
+  const patchValues = new Map(
+    changes.map(([name], index) => [
+      name,
+      `json_extract(__rule_patch.input_json, '$[${index}]')`,
+    ]),
+  );
+  const assignments = [
+    "updated_at = __rule_patch.timestamp",
+    ...changes.map(([name]) => `"${name}" = ${patchValues.get(name)}`),
+  ];
+  // The candidate and SET expressions use the same patch values. Explicit
+  // nulls stay null; only omitted fields fall back to the stored row.
+  const candidate = [...builtIns, ...fields.map(({ name }) => name)].map(
+    (name) => {
+      const value =
+        name === "updated_at"
+          ? "__rule_patch.timestamp"
+          : (patchValues.get(name) ?? `rule_record."${name}"`);
+      return `${value} AS "${name}"`;
+    },
   );
 
   try {
@@ -148,11 +167,14 @@ export async function writeRecordUpdate(
       db,
       db
         .prepare(`
-          UPDATE "${table}"
-          SET updated_at = ?, (${columns}) = (
-            SELECT ${projectedValues.join(", ")} FROM (SELECT ? AS input_json)
-          )
-          WHERE id = ? AND ${currentSchemaRevisionSql} = ? AND ${rule.sql}
+          WITH __rule_patch(timestamp, input_json) AS (VALUES (?, ?))
+          UPDATE "${table}" AS rule_record
+          SET ${assignments.join(", ")}
+          FROM __rule_patch
+          WHERE rule_record.id = ? AND ${currentSchemaRevisionSql} = ?
+            AND (${gate.sql})
+            AND EXISTS (SELECT 1 FROM (SELECT ${candidate.join(", ")}) AS rule_new
+              WHERE ${filter.sql})
           RETURNING ${returningColumns(fields)}
         `)
         .bind(
@@ -160,10 +182,11 @@ export async function writeRecordUpdate(
           JSON.stringify(values),
           id,
           revision,
-          ...rule.bindings,
+          ...gate.bindings,
+          ...filter.bindings,
         ),
       revision,
-      rule,
+      gate,
     );
     if (typeof result === "string") return { status: result };
     return {
@@ -180,20 +203,21 @@ export async function deleteCollectionRecord(
   db: CollectionSchemaDatabase,
   target: WritableRecordCollection,
   id: string,
-  rule: CompiledRecordRule,
+  { gate, filter }: RecordPolicy,
 ): Promise<DeleteRecordResult> {
   const { name: table, revision } = target;
   const result = await writeRecordById<{ id: string }>(
     db,
     db
       .prepare(`
-        DELETE FROM "${table}"
-        WHERE id = ? AND ${currentSchemaRevisionSql} = ? AND ${rule.sql}
+        DELETE FROM "${table}" AS rule_record
+        WHERE rule_record.id = ? AND ${currentSchemaRevisionSql} = ?
+          AND (${gate.sql}) AND (${filter.sql})
         RETURNING id
       `)
-      .bind(id, revision, ...rule.bindings),
+      .bind(id, revision, ...gate.bindings, ...filter.bindings),
     revision,
-    rule,
+    gate,
   );
   return typeof result === "string" ? result : "deleted";
 }
@@ -202,16 +226,16 @@ async function writeRecordById<Row extends { id: string }>(
   db: CollectionSchemaDatabase,
   statement: ReturnType<CollectionSchemaDatabase["prepare"]>,
   revision: string,
-  rule: CompiledRecordRule,
+  gate: CompiledRecordRule,
 ): Promise<Row | RecordTargetFailure> {
-  // Check the same database state to distinguish a missing row from a rejected write.
+  // Check the session and revision in the same batch. Treat rule-hidden rows as missing.
   const [write, state] = await db.batch([
     statement,
     db
       .prepare(
-        `SELECT ${currentSchemaRevisionSql} AS revision, (${rule.sql}) AS authorized`,
+        `SELECT ${currentSchemaRevisionSql} AS revision, (${gate.sql}) AS authorized`,
       )
-      .bind(...rule.bindings),
+      .bind(...gate.bindings),
   ]);
   const [row] = write.results as Row[];
   if (row) return row;

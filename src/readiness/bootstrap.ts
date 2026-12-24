@@ -16,6 +16,8 @@ export async function bootstrapIsReady(
             AND (list_rule IS NULL OR json_type(list_rule) = 'object')
             AND (view_rule IS NULL OR json_type(view_rule) = 'object')
             AND (create_rule IS NULL OR json_type(create_rule) = 'object')
+            AND (update_rule IS NULL OR json_type(update_rule) = 'object')
+            AND (delete_rule IS NULL OR json_type(delete_rule) = 'object')
             AND EXISTS (
               SELECT 1 FROM json_each(__collections.fields)
               WHERE json_extract(value, '$.name') = 'name'

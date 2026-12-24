@@ -40,13 +40,13 @@ The response is `{ page, perPage, totalItems, totalPages, items }`. `items` hold
 
 ### Update a record
 
-`PATCH /api/collections/:collection/records/:id` requires a live admin session and works for every collection, including auth and system collections. Send a JSON object with at least one field and at most 8 KiB. An explicit `null` clears a nullable field. Omitted fields retain their values. A successful update sets `updated_at` and returns `200` with the projected record. Auth collections apply the same email normalization, password validation, and private credential storage described under Auth; omitted credential fields retain their values.
+`PATCH /api/collections/:collection/records/:id` applies the stored `update` rule to the existing and candidate rows in the update statement. An unset rule or a system collection requires a live superuser session. Live superusers bypass application rules. Send a JSON object with at least one field and at most 8 KiB. An explicit `null` clears a nullable field. Omitted fields retain their values. A successful update sets `updated_at` and returns `200` with the projected record. Only live superusers can change an auth record's email or password; application fields follow the collection rule.
 
-Invalid bodies yield `400`. An unknown collection yields `404` with `collection_not_found`, and an unknown record yields `404` with `record_not_found`. A unique-index conflict or overlapping schema save can yield `409` with `update_conflict`. The record is unchanged after a rejected update.
+Invalid bodies yield `400`. Unknown collections yield `404` for superusers and `401` for other callers. Missing records and records denied by the `update` rule both yield `404` with `record_not_found`. A unique-index conflict or overlapping schema save can yield `409` with `update_conflict`. The record is unchanged after a rejected update.
 
 ### Delete a record
 
-`DELETE /api/collections/:collection/records/:id` requires a live admin session and works for every collection, including auth and system collections. A successful deletion returns `204` with an empty body. An unknown collection yields `404` with `collection_not_found`. A missing or previously deleted record yields `404` with `record_not_found`. An overlapping schema save can yield `409` with `schema_conflict`. System collection invariants still apply.
+`DELETE /api/collections/:collection/records/:id` applies the stored `delete` rule in the delete statement. An unset rule or a system collection requires a live superuser session. Live superusers bypass application rules. A successful deletion returns `204` with an empty body. Unknown collections yield `404` for superusers and `401` for other callers. Missing records and records denied by the `delete` rule both yield `404` with `record_not_found`. An overlapping schema save can yield `409` with `schema_conflict`. System collection invariants still apply.
 
 ## Auth and superusers
 

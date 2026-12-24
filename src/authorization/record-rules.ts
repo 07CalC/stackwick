@@ -64,18 +64,7 @@ export function resolveRecordPolicy(
   return { gate, filter: { sql: rule.sql, bindings } };
 }
 
-export interface RecordRuleDecision {
-  allowed: boolean;
-  predicate: CompiledRecordRule;
-}
-
-export interface RecordRuleContext {
-  session: RequestSession | null;
-  collection: { name: string };
-  operation: RecordOperation;
-}
-
-function liveAdminPredicate(
+export function liveAdminPredicate(
   session: RequestSession | null,
 ): CompiledRecordRule | null {
   if (session?.collectionName !== "__admins" || session.isSystem !== true)
@@ -84,14 +73,4 @@ function liveAdminPredicate(
     sql: `EXISTS (${liveAdminSessions} AND sessions.id = ?)`,
     bindings: [session.id],
   };
-}
-
-export function compileRecordOperationRule({
-  session,
-}: RecordRuleContext): RecordRuleDecision {
-  // Update and delete still require a live admin session.
-  const predicate = liveAdminPredicate(session);
-  return predicate
-    ? { allowed: true, predicate }
-    : { allowed: false, predicate: { sql: "0", bindings: [] } };
 }

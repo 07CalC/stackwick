@@ -5,15 +5,10 @@ import {
 import { createAuthAccount, updateAuthAccount } from "../auth/accounts";
 import type { RequestSession } from "../auth/request-session";
 import {
-  type CompiledRecordRule,
-  compileRecordOperationRule,
-  type RecordOperation,
+  liveAdminPredicate,
   resolveRecordPolicy,
 } from "../authorization/record-rules";
-import {
-  readRecordCollectionWithRule,
-  readWritableRecordCollection,
-} from "../collections/catalog";
+import { readRecordCollectionWithRule } from "../collections/catalog";
 import type { CollectionSchemaDatabase } from "../schema/apply-collection";
 import type { RecordPage } from "./pagination";
 import type { RecordColumns } from "./projection";
@@ -58,17 +53,8 @@ function failure<T>(error: RecordApiError): RecordApiResult<T> {
   return { status: "error", error };
 }
 
-function authorize(
-  request: CollectionRequestContext,
-  collectionName: string,
-  operation: RecordOperation,
-): CompiledRecordRule | null {
-  const decision = compileRecordOperationRule({
-    session: request.session,
-    collection: { name: collectionName },
-    operation,
-  });
-  return decision.allowed ? decision.predicate : null;
+function missingCollection(session: RequestSession | null): RecordApiError {
+  return liveAdminPredicate(session) ? "collection_not_found" : "unauthorized";
 }
 
 export async function createCollectionRecord(
@@ -81,12 +67,7 @@ export async function createCollectionRecord(
     collectionName,
     "create",
   );
-  if (!target)
-    return failure(
-      authorize(request, collectionName, "create")
-        ? "collection_not_found"
-        : "unauthorized",
-    );
+  if (!target) return failure(missingCollection(request.session));
   const policy = resolveRecordPolicy(request.session, target);
   if (!policy) return failure("unauthorized");
   const { gate, filter } = policy;
@@ -127,12 +108,7 @@ export async function listCollectionRecords(
     collectionName,
     "list",
   );
-  if (!target)
-    return failure(
-      authorize(request, collectionName, "list")
-        ? "collection_not_found"
-        : "unauthorized",
-    );
+  if (!target) return failure(missingCollection(request.session));
   const rule = resolveRecordPolicy(request.session, target);
   if (!rule) return failure("unauthorized");
 
@@ -152,12 +128,7 @@ export async function viewCollectionRecord(
     collectionName,
     "view",
   );
-  if (!target)
-    return failure(
-      authorize(request, collectionName, "view")
-        ? "collection_not_found"
-        : "unauthorized",
-    );
+  if (!target) return failure(missingCollection(request.session));
   const rule = resolveRecordPolicy(request.session, target);
   if (!rule) return failure("unauthorized");
 
@@ -174,17 +145,26 @@ export async function updateCollectionRecord(
   id: string,
   body: unknown,
 ): Promise<RecordApiResult<CollectionRecord>> {
-  const rule = authorize(request, collectionName, "update");
+  const target = await readRecordCollectionWithRule(
+    request.db,
+    collectionName,
+    "update",
+  );
+  if (!target) return failure(missingCollection(request.session));
+  const rule = resolveRecordPolicy(request.session, target);
   if (!rule) return failure("unauthorized");
-  const target = await readWritableRecordCollection(request.db, collectionName);
-  if (!target) return failure("collection_not_found");
 
   let result: UpdateRecordResult;
   if (target.kind === "auth") {
     const input = parseAccountUpdateInput(body);
-    result = input
-      ? await updateAuthAccount(request.db, target, id, input, rule)
-      : { status: "invalid" };
+    if (!input) return failure("invalid_record");
+    if (
+      (input.credentials.email !== undefined ||
+        input.credentials.password !== undefined) &&
+      !liveAdminPredicate(request.session)
+    )
+      return failure("unauthorized");
+    result = await updateAuthAccount(request.db, target, id, input, rule);
   } else {
     result = await updateBaseRecord(request.db, target, id, body, rule);
   }
@@ -209,10 +189,14 @@ export async function deleteCollectionRecord(
   collectionName: string,
   id: string,
 ): Promise<RecordApiResult<CollectionRecord>> {
-  const rule = authorize(request, collectionName, "delete");
+  const target = await readRecordCollectionWithRule(
+    request.db,
+    collectionName,
+    "delete",
+  );
+  if (!target) return failure(missingCollection(request.session));
+  const rule = resolveRecordPolicy(request.session, target);
   if (!rule) return failure("unauthorized");
-  const target = await readWritableRecordCollection(request.db, collectionName);
-  if (!target) return failure("collection_not_found");
 
   const result: DeleteRecordResult = await deleteRecord(
     request.db,

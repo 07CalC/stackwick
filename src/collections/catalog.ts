@@ -40,6 +40,8 @@ type CatalogRow = { revision: string } & (
       list_source: string | null;
       view_source: string | null;
       create_source: string | null;
+      update_source: string | null;
+      delete_source: string | null;
     }
 );
 
@@ -54,7 +56,9 @@ export async function readCollectionCatalog(
         collection.is_system, collection.fields, collection.indexes,
         json_extract(collection.list_rule, '$.source') AS list_source,
         json_extract(collection.view_rule, '$.source') AS view_source,
-        json_extract(collection.create_rule, '$.source') AS create_source
+        json_extract(collection.create_rule, '$.source') AS create_source,
+        json_extract(collection.update_rule, '$.source') AS update_source,
+        json_extract(collection.delete_rule, '$.source') AS delete_source
       FROM (SELECT ${currentSchemaRevisionSql} AS revision) AS state
       LEFT JOIN __collections AS collection ON (? IS NULL OR collection.name = ?)
       ORDER BY collection.name
@@ -71,6 +75,8 @@ export async function readCollectionCatalog(
     if (typeof row.list_source === "string") rules.list = row.list_source;
     if (typeof row.view_source === "string") rules.view = row.view_source;
     if (typeof row.create_source === "string") rules.create = row.create_source;
+    if (typeof row.update_source === "string") rules.update = row.update_source;
+    if (typeof row.delete_source === "string") rules.delete = row.delete_source;
     collections.push({
       name: row.name,
       kind: row.kind,
@@ -116,28 +122,5 @@ export async function readRecordCollectionWithRule(
     catalogFields,
     revision: row.revision,
     rule: row.rule,
-  };
-}
-
-export async function readWritableRecordCollection(
-  db: Pick<CollectionSchemaDatabase, "prepare">,
-  name: string,
-): Promise<WritableRecordCollection | null> {
-  const {
-    revision,
-    collections: [catalog],
-  } = await readCollectionCatalog(db, name);
-  if (!catalog) return null;
-
-  const { name: table, kind, isSystem } = catalog;
-  if (!isCatalogTableName(table, isSystem))
-    throw new Error("Invalid applied collection name");
-  return {
-    name: table,
-    kind,
-    isSystem,
-    fields: parseWritableRecordFields(kind, catalog.fields),
-    catalogFields: catalog.fields,
-    revision,
   };
 }

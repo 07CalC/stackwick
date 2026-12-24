@@ -102,7 +102,7 @@ test("the Worker serves the dashboard SPA and its same-origin assets at /_/", as
   }
 });
 
-test("saved rules scope reads, pagination totals, and creates to the owner", async (t) => {
+test("saved rules scope record operations and pagination totals to the owner", async (t) => {
   const persist = await mkdtemp(join(tmpdir(), "stackwick-read-rules-"));
   t.after(() => rm(persist, { recursive: true, force: true }));
   await applyLocalMigrations(persist);
@@ -134,7 +134,10 @@ test("saved rules scope reads, pagination totals, and creates to the owner", asy
     return (await response.json()).token;
   };
   const token = await login("__admins", admin);
-  const fields = [{ name: "owner_id", type: "text", required: true }];
+  const fields = [
+    { name: "owner_id", type: "text", required: true },
+    { name: "title", type: "text" },
+  ];
   assert.equal(
     (
       await request("POST", "", token, {
@@ -142,6 +145,7 @@ test("saved rules scope reads, pagination totals, and creates to the owner", asy
         parentRevision: "root",
         name: "users",
         kind: "auth",
+        fields: [{ name: "display_name", type: "text" }],
       })
     ).status,
     201,
@@ -270,6 +274,75 @@ test("saved rules scope reads, pagination totals, and creates to the owner", asy
     200,
   );
   assert.equal((await create(alice.token, alice.id)).status, 401);
+  const update = (id, body, caller = alice.token) =>
+    request("PATCH", `/notes/records/${id}`, caller, body);
+  const remove = (id, caller = alice.token) =>
+    request("DELETE", `/notes/records/${id}`, caller);
+  assert.equal(
+    (
+      await save("allow-owner-writes", "clear-create", {
+        update: `${rule} && @new.owner_id = @record.owner_id && @new.title != "blocked"`,
+        delete: rule,
+      })
+    ).status,
+    200,
+  );
+  const edited = await update(alice.note, { title: "edited" });
+  assert.equal(edited.status, 200);
+  assert.equal((await edited.json()).title, "edited");
+  for (const changes of [
+    { owner_id: bob.id },
+    { title: null },
+    { title: "blocked" },
+  ]) {
+    assert.equal((await update(alice.note, changes)).status, 404);
+  }
+  const unchanged = await request(
+    "GET",
+    `/notes/records/${alice.note}`,
+    alice.token,
+  );
+  assert.equal((await unchanged.json()).title, "edited");
+  assert.equal((await update(bob.note, { title: "intruder" })).status, 404);
+  assert.equal((await remove(bob.note)).status, 404);
+  assert.equal((await remove(alice.note)).status, 204);
+  assert.equal((await remove(alice.note)).status, 404);
+  assert.equal(
+    (await update(bob.note, { title: "blocked" }, token)).status,
+    200,
+  );
+  assert.equal((await remove(bob.note, token)).status, 204);
+  const accountPath = `/users/records/${alice.id}`;
+  assert.equal(
+    (
+      await request("PATCH", "/users", token, {
+        id: "allow-profile-edits",
+        parentRevision: "allow-owner-writes",
+        fields: [{ name: "display_name", type: "text" }],
+        indexes: [],
+        rules: {
+          update: '@auth.collection = "users" && @record.id = @auth.id',
+        },
+      })
+    ).status,
+    200,
+  );
+  assert.equal(
+    (
+      await request("PATCH", accountPath, alice.token, {
+        display_name: "Alice",
+      })
+    ).status,
+    200,
+  );
+  assert.equal(
+    (
+      await request("PATCH", accountPath, alice.token, {
+        email: "other@example.test",
+      })
+    ).status,
+    401,
+  );
 });
 
 test("collection record creation requires a live admin session for every collection", async (t) => {

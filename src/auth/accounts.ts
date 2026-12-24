@@ -1,4 +1,7 @@
-import type { CompiledRecordRule } from "../authorization/record-rules";
+import type {
+  CompiledRecordRule,
+  RecordPolicy,
+} from "../authorization/record-rules";
 import type { WritableRecordCollection } from "../collections/catalog";
 import {
   projectCollectionRecord,
@@ -59,7 +62,7 @@ export async function updateAuthAccount(
   target: WritableRecordCollection,
   id: string,
   { credentials, fields }: AccountUpdateInput,
-  rule: CompiledRecordRule,
+  rule: RecordPolicy,
 ): Promise<UpdateRecordResult> {
   if (target.kind !== "auth") return { status: "missing" };
   const changes = parseRecordChanges(target.fields, fields);
