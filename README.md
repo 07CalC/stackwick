@@ -24,7 +24,7 @@ bun run db:migrate:local
 bun run dev
 ```
 
-`GET http://localhost:8787/api/health` returns `200` with `{"status":"ok"}` whenever the Worker can serve requests. `GET http://localhost:8787/ready` returns `200` with `{"ready":true}` after the bootstrap migrations and `503` with `{"ready":false}` if the required schema is missing or D1 is unavailable. Run `bun run db:migrate:local` again to upgrade an existing local database. Run `bun run test` for the local Worker tests or `bun run check` for formatting, lint, strict TypeScript, tests, and the dry-run Worker build.
+JSON responses use a `{ data, error }` envelope. `GET http://localhost:8787/api/health` returns `200` with `data.status: "ok"` whenever the Worker can serve requests. `GET http://localhost:8787/ready` returns `200` with `data.ready: true` after the bootstrap migrations and `503` with `error.code: "not_ready"` if the required schema is missing or D1 is unavailable. Run `bun run db:migrate:local` again to upgrade an existing local database. See the [API response format](docs/contracts.md#response-format).
 
 ## Operator dashboard
 
@@ -42,11 +42,11 @@ Admin records use the same `/api/collections/__admins/records` routes as every o
 
 While `__admins` is empty, the create rule installed by migration `0009` permits `POST /api/collections/__admins/records` without a session and a body containing `name`, `email`, and `password`. The insert checks emptiness atomically, so only one first admin can be created. After that, admin creation requires a live admin session, and deleting the last admin returns `409` with `last_admin`. The dashboard exposes the same first-admin flow under **Create first admin**.
 
-Sign in at `POST /api/collections/__admins/auth-with-password` with an admin email and password. Use the returned session token as the bearer token to create another admin at `POST /api/collections/__admins/records` with `name`, `email`, and `password` in the body. Admin records are listed, viewed, updated, and deleted through the same `/api/collections/__admins/records` routes as any other collection.
+Sign in at `POST /api/collections/__admins/auth-with-password` with an admin email and password. Use the returned `data.token` as the bearer token to create another admin at `POST /api/collections/__admins/records` with `name`, `email`, and `password` in the body. Admin records are listed, viewed, updated, and deleted through the same `/api/collections/__admins/records` routes as any other collection.
 
 To read the signed-in admin's record, including their name, send `GET /api/collections/__admins/auth/me` with the current bearer token.
 
-To sign out, send `POST /api/collections/__admins/auth/logout` with the current bearer token. A `204` response confirms the Worker has revoked that session.
+To sign out, send `POST /api/collections/__admins/auth/logout` with the current bearer token. A `200` response with `{ "data": null, "error": null }` confirms the Worker has revoked that session.
 
 ## Project docs
 
