@@ -21,7 +21,6 @@ Use Node.js `24.18.0` and Bun `1.3.14`.
 ```sh
 bun install --frozen-lockfile
 bun run db:migrate:local
-bun run db:seed-system-rules --local
 bun run dev
 ```
 
@@ -39,9 +38,9 @@ The button targets the backend repository and is pending a clean-account smoke t
 
 ## Admin accounts
 
-Admin records use the same `/api/collections/__admins/records` routes as every other collection. Migrations and the rules seed do not create an admin account.
+Admin records use the same `/api/collections/__admins/records` routes as every other collection. Migrations do not create an admin account.
 
-While `__admins` is empty, the seeded create rule permits `POST /api/collections/__admins/records` without a session and a body containing `name`, `email`, and `password`. The insert checks emptiness atomically, so only one first admin can be created. After that, admin creation requires a live admin session, and deleting the last admin returns `409` with `last_admin`. The dashboard exposes the same first-admin flow under **Create first admin**.
+While `__admins` is empty, the create rule installed by migration `0009` permits `POST /api/collections/__admins/records` without a session and a body containing `name`, `email`, and `password`. The insert checks emptiness atomically, so only one first admin can be created. After that, admin creation requires a live admin session, and deleting the last admin returns `409` with `last_admin`. The dashboard exposes the same first-admin flow under **Create first admin**.
 
 Sign in at `POST /api/collections/__admins/auth-with-password` with an admin email and password. Use the returned session token as the bearer token to create another admin at `POST /api/collections/__admins/records` with `name`, `email`, and `password` in the body. Admin records are listed, viewed, updated, and deleted through the same `/api/collections/__admins/records` routes as any other collection.
 
