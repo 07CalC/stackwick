@@ -70,6 +70,14 @@ The standalone compiler is `compileApiRule(source, context)` in `src/authorizati
 
 The generated predicate uses the query aliases `rule_record` and `rule_new` for stored and candidate rows when referenced. The caller supplies these row scopes and binds auth slots using the live caller, not request body data. Bindings and dependencies are emitted in traversal order; repeated dependencies are recorded once.
 
+### D1 storage
+
+Migration `0007` adds five nullable `TEXT` columns to `__collections`: `list_rule`, `view_rule`, `create_rule`, `update_rule`, and `delete_rule`. Each holds one JSON object with `source` and `compiled` together. SQL `NULL` means unset; it is distinct from storing an explicit `false` rule. A record operation can select just its rule column.
+
+The migration leaves every rule unset, including those for `__admins`. The Worker still uses the fixed admin-only policy. Seeding system rules and enforcing stored policies are separate steps.
+
+When rule editing is wired in, omitting an operation from a schema update will preserve its rule, `null` will clear it, and a source string will replace it after successful compilation. The Worker will select columns from the fixed operation list and save changes under the same schema revision.
+
 Snapshots carry language version and rule source. Imports recompile against the destination catalog; clients cannot submit compiled SQL. A snapshot with no rules preserves existing destination policies and defaults new collections to admin-only. Unsupported compiled versions fail closed and can be regenerated from source by an explicit migration.
 
 D1 evaluates the rule alongside live-session and schema-revision checks in the record query. Lists use the same predicate for items and totals, before pagination. Mutations apply the predicate in the statement that writes the row.
