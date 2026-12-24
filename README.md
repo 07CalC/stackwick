@@ -9,7 +9,7 @@ The v0.1 design puts a collection API and a same-origin operator dashboard behin
 ## Features
 
 - **Collections.** Base collections store application data. Auth collections store accounts and support email/password login, `me`, and server-side logout. Every collection has a typed schema and, including the system `__admins` collection, is addressed through the same collection API for list, view, create, update, and delete.
-- **Administration.** Accounts in the system auth collection `__admins` have superuser access. Admins manage collection records, create accounts and other admins, and inspect and revoke sessions. Admin records use the same collection record routes and live-admin-session requirement as any other collection, with superuser invariants applied by the Worker. The dashboard uses the same API as other clients and only keeps its session token in memory.
+- **Administration.** Accounts in the system auth collection `__admins` have superuser access. An empty instance can create its first admin from the dashboard or through the collection API; setup closes after the first admin exists. Admins manage collection records, create accounts and other admins, and inspect and revoke sessions. Admin records use the same collection record routes as any other collection, with superuser invariants and last-admin protection applied by the Worker. The dashboard uses the same API as other clients and only keeps its session token in memory.
 - **Schema changes.** Admins can create collections, add nullable fields, and add indexes through the API. Saving validates and applies the changes in one request. A version 2 JSON snapshot of application collection definitions can be exported and applied to another instance. Snapshots include fields, indexes, and visibility, but not records, accounts, or API rules.
 - **API rules.** Application collections have source rules for list, view, create, update, and delete. Rules compile to parameterized SQL when saved; unset rules require a live admin session, and live superusers bypass application rules. A rule-hidden mutation returns `404`. System collection definitions remain read-only.
 - **Operator dashboard.** `/_/` serves a compact developer console for signing in, browsing and editing records, editing schema fields and indexes, creating collections, setting API rules with compiler diagnostics, and importing or exporting schema snapshots.
@@ -21,6 +21,7 @@ Use Node.js `24.18.0` and Bun `1.3.14`.
 ```sh
 bun install --frozen-lockfile
 bun run db:migrate:local
+bun run db:seed-system-rules --local
 bun run dev
 ```
 
@@ -28,7 +29,7 @@ bun run dev
 
 ## Operator dashboard
 
-`bun run dev` builds the React/Vite dashboard into `dashboard/build/` and serves it from the Worker at `/_/`. Sign in with an existing admin account; the bearer token stays in React memory and is sent only to the same-origin HTTP API. The dashboard is organized by collection, with Records, Schema, and API rules sections. It also creates collections and imports or exports schema snapshots. Server validation and authorization remain authoritative. The [HTTP API](docs/contracts.md) is unchanged for other clients. See the [dashboard design direction](docs/dashboard-design.md).
+`bun run dev` builds the React/Vite dashboard into `dashboard/build/` and serves it from the Worker at `/_/`. On an instance with no admin, choose **Create first admin** to name the initial account and sign in. Once an admin exists, setup closes and the form returns to sign-in. The bearer token stays in React memory and is sent only to the same-origin HTTP API. The dashboard is organized by collection, with Records, Schema, and API rules sections. It also creates collections and imports or exports schema snapshots. Server validation and authorization remain authoritative. See the [HTTP API](docs/contracts.md) and the [dashboard design direction](docs/dashboard-design.md).
 
 ## Cloudflare deployment
 
@@ -38,7 +39,9 @@ The button targets the backend repository and is pending a clean-account smoke t
 
 ## Admin accounts
 
-Admin records use the same `/api/collections/__admins/records` routes and live-admin-session requirement as every other collection. There is no collection-specific signup path; the first-admin bootstrap rule is not yet enforced. Migrations and the rules seed do not create an admin account.
+Admin records use the same `/api/collections/__admins/records` routes as every other collection. Migrations and the rules seed do not create an admin account.
+
+While `__admins` is empty, the seeded create rule permits `POST /api/collections/__admins/records` without a session and a body containing `name`, `email`, and `password`. The insert checks emptiness atomically, so only one first admin can be created. After that, admin creation requires a live admin session, and deleting the last admin returns `409` with `last_admin`. The dashboard exposes the same first-admin flow under **Create first admin**.
 
 Sign in at `POST /api/collections/__admins/auth-with-password` with an admin email and password. Use the returned session token as the bearer token to create another admin at `POST /api/collections/__admins/records` with `name`, `email`, and `password` in the body. Admin records are listed, viewed, updated, and deleted through the same `/api/collections/__admins/records` routes as any other collection.
 
