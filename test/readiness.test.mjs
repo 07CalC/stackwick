@@ -349,12 +349,6 @@ test("the first admin can be created while __admins is empty and the last admin 
   const persist = await mkdtemp(join(tmpdir(), "stackwick-first-admin-"));
   t.after(() => rm(persist, { recursive: true, force: true }));
   await applyLocalMigrations(persist);
-  await run(process.execPath, [
-    "scripts/seed-system-rules.mjs",
-    "--local",
-    "--persist-to",
-    persist,
-  ]);
   const worker = await startLocalWorker(persist);
   t.after(() => worker.dispose());
   const origin = await worker.url;

@@ -30,7 +30,7 @@ export function resolveRecordPolicy(
 ): RecordPolicy | null {
   const admin = liveAdminPredicate(session);
   if (admin) return { gate: admin, filter: allow };
-  // The seeded __admins.create rule guards first-admin setup with empty(__admins).
+  // The migrated __admins.create rule guards first-admin setup with empty(__admins).
   // Evaluating it in the insert statement keeps setup atomic; every other
   // system operation still requires a live superuser.
   const firstAdminSetup =

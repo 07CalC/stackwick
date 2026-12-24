@@ -87,9 +87,7 @@ function SignIn({
         setError("Admin created. Sign in with the new account.");
       } else if (firstAdmin && failure instanceof ApiError) {
         if (failure.status === 401) {
-          setError(
-            "The first admin already exists, or system rules have not been seeded.",
-          );
+          setError("The first admin already exists. Sign in instead.");
         } else if (failure.status === 400) {
           setError(
             "Check the name, email, and password. Use a valid email and a password of at least 15 characters.",

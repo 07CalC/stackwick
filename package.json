@@ -7,14 +7,13 @@
   "scripts": {
     "dev": "bun run build:dashboard && wrangler dev --local",
     "db:migrate:local": "wrangler d1 migrations apply DB --local",
-    "db:seed-system-rules": "node scripts/seed-system-rules.mjs",
     "format": "biome format --write .",
     "lint": "biome check .",
     "typecheck": "tsc --noEmit && tsc --noEmit -p dashboard/tsconfig.json",
     "test": "bun run build:dashboard && node --test test/*.test.mjs",
     "build:dashboard": "vite build --config dashboard/vite.config.ts",
     "build": "bun run build:dashboard && wrangler deploy --dry-run --outdir dist",
-    "deploy": "bun run build:dashboard && wrangler d1 migrations apply DB --remote && bun run db:seed-system-rules --remote && wrangler deploy",
+    "deploy": "bun run build:dashboard && wrangler d1 migrations apply DB --remote && wrangler deploy",
     "check": "bun run lint && bun run typecheck && bun run test && bun run build"
   },
   "dependencies": {

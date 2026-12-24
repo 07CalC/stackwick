@@ -9,8 +9,8 @@ import { compileApiRule } from "../src/authorization/api-rule-compiler.ts";
 
 const run = promisify(execFile);
 
-test("the deployment seed installs only the fixed admin rules and can be rerun", async (t) => {
-  const persist = await mkdtemp(join(tmpdir(), "stackwick-rule-seed-"));
+test("migrations install only the fixed admin rules and preserve system protection", async (t) => {
+  const persist = await mkdtemp(join(tmpdir(), "stackwick-rule-migration-"));
   t.after(() => rm(persist, { recursive: true, force: true }));
   const target = ["--local", "--persist-to", persist];
   const execute = async (sql) => {
@@ -33,14 +33,15 @@ test("the deployment seed installs only the fixed admin rules and can be rerun",
   const read = () =>
     execute(`SELECT name, list_rule, view_rule, create_rule, update_rule, delete_rule
     FROM __collections ORDER BY name`);
-  const before = await read();
-  assert.equal(before[0].create_rule, null);
-  const seed = () =>
-    run(process.execPath, ["scripts/seed-system-rules.mjs", ...target]);
-  await seed();
-
   const [admins, notes] = await read();
-  assert.deepEqual(notes, before[1]);
+  assert.deepEqual(notes, {
+    name: "notes",
+    list_rule: null,
+    view_rule: null,
+    create_rule: null,
+    update_rule: null,
+    delete_rule: null,
+  });
   const collection = "__admins";
   const catalog = [
     { name: collection, kind: "auth", isSystem: true, fields: [] },
@@ -58,8 +59,6 @@ test("the deployment seed installs only the fixed admin rules and can be rerun",
   assert.deepEqual(await execute("SELECT count(*) AS count FROM __admins"), [
     { count: 0 },
   ]);
-  await seed();
-  assert.deepEqual(await read(), [admins, notes]);
   for (const sql of [
     "UPDATE __collections SET fields = '[]' WHERE name = '__admins'",
     "UPDATE __collections SET view_rule = NULL WHERE name = '__admins'",
