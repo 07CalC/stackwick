@@ -58,6 +58,29 @@ function applyLocalMigrations(persist, config = "wrangler.jsonc") {
   ]);
 }
 
+const builtInCatalogFields = [
+  { name: "id", type: "text", required: true, hidden: false },
+  {
+    name: "created_at",
+    type: "text",
+    required: true,
+    hidden: false,
+    generated: "onCreate",
+  },
+  {
+    name: "updated_at",
+    type: "text",
+    required: true,
+    hidden: false,
+    generated: "onCreateAndUpdate",
+  },
+];
+const authCatalogFields = [
+  ...builtInCatalogFields,
+  { name: "email", type: "text", required: true, hidden: true },
+  { name: "password_verifier", type: "text", required: true, hidden: true },
+];
+
 test("liveness succeeds before D1 bootstrap", async (t) => {
   const worker = await startLocalWorker();
   t.after(() => worker.dispose());
@@ -138,6 +161,15 @@ test("saved rules scope record operations and pagination totals to the owner", a
     { name: "owner_id", type: "text", required: true },
     { name: "title", type: "text" },
   ];
+  const notesFields = [
+    ...builtInCatalogFields,
+    { name: "owner_id", type: "text", required: true, hidden: false },
+    { name: "title", type: "text", required: false, hidden: false },
+  ];
+  const usersFields = [
+    ...authCatalogFields,
+    { name: "display_name", type: "text", required: false, hidden: false },
+  ];
   assert.equal(
     (
       await request("POST", "", token, {
@@ -187,7 +219,7 @@ test("saved rules scope record operations and pagination totals to the owner", a
     request("PATCH", "/notes", token, {
       id,
       parentRevision,
-      fields,
+      fields: notesFields,
       indexes: [],
       rules,
     });
@@ -318,7 +350,7 @@ test("saved rules scope record operations and pagination totals to the owner", a
       await request("PATCH", "/users", token, {
         id: "allow-profile-edits",
         parentRevision: "allow-owner-writes",
-        fields: [{ name: "display_name", type: "text" }],
+        fields: usersFields,
         indexes: [],
         rules: {
           update: '@auth.collection = "users" && @record.id = @auth.id',
@@ -688,6 +720,10 @@ test("an admin can create a collection with one atomic schema save", async (t) =
     password: randomBytes(24).toString("base64url"),
   };
   await seedAdmin(persist, { ...credentials, name: "Schema Admin" });
+  const createdFields = [
+    ...builtInCatalogFields,
+    { name: "title", type: "text", required: true, hidden: false },
+  ];
   let competingRevision;
   const worker = await startLocalWorker(persist);
   try {
@@ -729,7 +765,7 @@ test("an admin can create a collection with one atomic schema save", async (t) =
     const [adminSchema] = initialCatalog.collections;
     assert.deepEqual(
       adminSchema.fields.map(({ name }) => name),
-      ["email", "name"],
+      ["id", "created_at", "updated_at", "email", "password_verifier", "name"],
     );
     assert.deepEqual(adminSchema.indexes, []);
     assert.deepEqual(await (await get(`${path}/__admins`)).json(), {
@@ -756,7 +792,7 @@ test("an admin can create a collection with one atomic schema save", async (t) =
       name: collection.name,
       kind: collection.kind,
       isSystem: false,
-      fields: collection.fields,
+      fields: createdFields,
       indexes: collection.indexes,
     };
     assert.deepEqual(await (await get(`${path}/notes`)).json(), {
@@ -847,7 +883,7 @@ test("an admin can create a collection with one atomic schema save", async (t) =
     {
       title_required: 1,
       indexed_field: "title",
-      fields: '[{"name":"title","type":"text","required":true,"hidden":false}]',
+      fields: JSON.stringify(createdFields),
       applied_count: 2,
       revision: competingRevision,
       competing_table: competingRevision,
@@ -1688,7 +1724,7 @@ test("a schema save adds fields and indexes without changing existing records", 
     const update = {
       id: "edit-notes",
       parentRevision: "create-notes",
-      fields: [title, body],
+      fields: [...builtInCatalogFields, title, body],
       indexes: [oldIndex, titleIndex],
     };
     const patch = (definition, bearer = token) =>
@@ -1703,14 +1739,26 @@ test("a schema save adds fields and indexes without changing existing records", 
       ).status,
       409,
     );
-    assert.equal((await patch({ ...update, fields: [body] })).status, 400);
+    assert.equal(
+      (
+        await patch({
+          ...update,
+          fields: [...builtInCatalogFields, title, { ...body, required: true }],
+        })
+      ).status,
+      400,
+    );
     assert.equal(
       (await patch({ ...update, indexes: [titleIndex] })).status,
       400,
     );
     assert.equal(
-      (await patch({ ...update, fields: [title, { ...body, required: true }] }))
-        .status,
+      (
+        await patch({
+          ...update,
+          fields: update.fields.filter(({ name }) => name !== "id"),
+        })
+      ).status,
       400,
     );
     assert.equal((await patch(update, invalidToken)).status, 401);
@@ -1721,7 +1769,7 @@ test("a schema save adds fields and indexes without changing existing records", 
     assert.deepEqual(result.collection, {
       name: "notes",
       kind: "base",
-      fields: [title, { ...body, required: false }],
+      fields: [...builtInCatalogFields, title, { ...body, required: false }],
       indexes: [
         { ...oldIndex, unique: false },
         { ...titleIndex, unique: false },
@@ -1732,7 +1780,7 @@ test("a schema save adds fields and indexes without changing existing records", 
     const authUpdate = {
       id: "edit-members",
       parentRevision: "edit-notes",
-      fields: [memberName, memberNickname],
+      fields: [...authCatalogFields, memberName, memberNickname],
       indexes: [memberIndex],
     };
     const patchMembers = (definition, bearer = token) =>
@@ -1741,20 +1789,26 @@ test("a schema save adds fields and indexes without changing existing records", 
       (
         await patchMembers({
           ...authUpdate,
-          fields: [memberName, { name: "password", type: "text" }],
+          fields: [
+            ...authCatalogFields,
+            memberName,
+            { name: "password", type: "text" },
+          ],
         })
       ).status,
       400,
     );
-    assert.equal(
-      (
-        await patchMembers({
-          ...authUpdate,
-          fields: [memberNickname],
-        })
-      ).status,
-      400,
-    );
+    for (const removed of ["id", "email", "password_verifier"]) {
+      assert.equal(
+        (
+          await patchMembers({
+            ...authUpdate,
+            fields: authUpdate.fields.filter(({ name }) => name !== removed),
+          })
+        ).status,
+        400,
+      );
+    }
     const savedMembers = await patchMembers(authUpdate);
     assert.equal(savedMembers.status, 200);
     const membersResult = await savedMembers.json();
@@ -1762,7 +1816,11 @@ test("a schema save adds fields and indexes without changing existing records", 
     assert.deepEqual(membersResult.collection, {
       name: "members",
       kind: "auth",
-      fields: [memberName, { ...memberNickname, required: false }],
+      fields: [
+        ...authCatalogFields,
+        memberName,
+        { ...memberNickname, required: false },
+      ],
       indexes: [{ ...memberIndex, unique: false }],
     });
 
@@ -1779,7 +1837,7 @@ test("a schema save adds fields and indexes without changing existing records", 
     assert.equal(exported.headers.get("Cache-Control"), "no-store");
     const snapshot = await exported.json();
     assert.deepEqual(snapshot, {
-      version: 2,
+      version: 1,
       collections: [membersResult.collection, result.collection],
     });
     assert.deepEqual(await (await exportSchema(token)).json(), snapshot);
@@ -1819,6 +1877,415 @@ test("a schema save adds fields and indexes without changing existing records", 
       email: "member@example.test",
       display_name: "Member",
       nickname: null,
+    },
+  ]);
+});
+
+test("managed catalog fields protect storage columns and drop removed application fields", async (t) => {
+  const persist = await mkdtemp(join(tmpdir(), "stackwick-field-removal-"));
+  t.after(() => rm(persist, { recursive: true, force: true }));
+  await applyLocalMigrations(persist);
+  const credentials = {
+    email: "fields@example.test",
+    password: randomBytes(24).toString("base64url"),
+  };
+  await seedAdmin(persist, { ...credentials, name: "Field Admin" });
+  const worker = await startLocalWorker(persist);
+  try {
+    const origin = await worker.url;
+    const send = (method, pathname, body, bearer) =>
+      worker.fetch(new URL(pathname, origin), {
+        method,
+        headers: {
+          ...(body !== undefined ? { "Content-Type": "application/json" } : {}),
+          ...(bearer ? { Authorization: `Bearer ${bearer}` } : {}),
+        },
+        body: body === undefined ? undefined : JSON.stringify(body),
+      });
+    const login = await send(
+      "POST",
+      "/api/collections/__admins/auth-with-password",
+      credentials,
+    );
+    assert.equal(login.status, 200);
+    const { token } = await login.json();
+    assert.deepEqual(
+      (
+        await (
+          await send("GET", "/api/collections/__admins", undefined, token)
+        ).json()
+      ).collection.fields,
+      [
+        ...authCatalogFields,
+        { name: "name", type: "text", required: true, hidden: false },
+      ],
+    );
+
+    const title = {
+      name: "title",
+      type: "text",
+      required: true,
+      hidden: false,
+      default: "Keep",
+      description: "Title of the note.",
+      checks: { minLength: 3 },
+    };
+    const obsolete = {
+      name: "obsolete",
+      type: "text",
+      required: false,
+      hidden: false,
+    };
+    const notesCreate = await send(
+      "POST",
+      "/api/collections",
+      {
+        id: "create-notes",
+        parentRevision: "root",
+        name: "notes",
+        kind: "base",
+        fields: [title, obsolete],
+        indexes: [
+          {
+            name: "idx_notes_obsolete",
+            fields: ["obsolete"],
+            unique: false,
+          },
+        ],
+      },
+      token,
+    );
+    assert.equal(notesCreate.status, 201);
+    const notes = (await notesCreate.json()).collection;
+    assert.deepEqual(notes.fields, [...builtInCatalogFields, title, obsolete]);
+
+    const recordResponse = await send(
+      "POST",
+      "/api/collections/notes/records",
+      { obsolete: "old" },
+      token,
+    );
+    assert.equal(recordResponse.status, 201);
+    const record = await recordResponse.json();
+    assert.equal(record.title, "Keep");
+    assert.equal(record.created_at, record.updated_at);
+
+    for (const [index, fields] of [
+      notes.fields.filter(({ name }) => name !== "id"),
+      notes.fields.map((field) =>
+        field.name === "id" ? { ...field, required: false } : field,
+      ),
+      notes.fields.map((field) =>
+        field.name === "created_at" ? { ...field, type: "integer" } : field,
+      ),
+    ].entries()) {
+      const response = await send(
+        "PATCH",
+        "/api/collections/notes",
+        {
+          id: `reject-notes-${index}`,
+          parentRevision: "create-notes",
+          fields,
+          indexes: notes.indexes,
+        },
+        token,
+      );
+      assert.equal(response.status, 400);
+      assert.deepEqual(await response.json(), {
+        error: "invalid_collection",
+      });
+    }
+
+    const saveRule = await send(
+      "PATCH",
+      "/api/collections/notes",
+      {
+        id: "timestamp-rule",
+        parentRevision: "create-notes",
+        fields: notes.fields,
+        indexes: notes.indexes,
+        rules: { list: "@record.updated_at is not null" },
+      },
+      token,
+    );
+    assert.equal(saveRule.status, 200);
+    const removal = {
+      id: "drop-obsolete",
+      parentRevision: "timestamp-rule",
+      fields: notes.fields.filter(
+        ({ name }) => !["obsolete", "created_at", "updated_at"].includes(name),
+      ),
+      indexes: [],
+    };
+    const blocked = await send(
+      "PATCH",
+      "/api/collections/notes",
+      removal,
+      token,
+    );
+    assert.equal(blocked.status, 400);
+    assert.equal((await blocked.json()).error, "invalid_rule");
+    const dropObsolete = await send(
+      "PATCH",
+      "/api/collections/notes",
+      {
+        ...removal,
+        rules: { list: null },
+      },
+      token,
+    );
+    assert.equal(dropObsolete.status, 200);
+    assert.deepEqual((await dropObsolete.json()).collection, {
+      name: "notes",
+      kind: "base",
+      fields: [builtInCatalogFields[0], title],
+      indexes: [],
+    });
+    const survivingNote = await send(
+      "GET",
+      `/api/collections/notes/records/${record.id}`,
+      undefined,
+      token,
+    );
+    assert.equal(survivingNote.status, 200);
+    const viewedNote = await survivingNote.json();
+    assert.deepEqual(viewedNote, { id: record.id, title: "Keep" });
+    const notesPath = "/api/collections/notes/records";
+    const invalid = await send(
+      "PATCH",
+      `${notesPath}/${record.id}`,
+      { title: "x" },
+      token,
+    );
+    assert.equal(invalid.status, 400);
+    const updated = await send(
+      "PATCH",
+      `${notesPath}/${record.id}`,
+      { title: "Updated" },
+      token,
+    );
+    assert.equal(updated.status, 200);
+    assert.deepEqual(await updated.json(), { id: record.id, title: "Updated" });
+    const second = await send("POST", notesPath, {}, token);
+    assert.equal(second.status, 201);
+    const secondNote = await second.json();
+    assert.deepEqual(secondNote, { id: secondNote.id, title: "Keep" });
+    const listed = await send("GET", notesPath, undefined, token);
+    assert.equal(listed.status, 200);
+    assert.deepEqual(
+      (await listed.json()).items.map(({ id }) => id),
+      [record.id, secondNote.id].sort(),
+    );
+    assert.equal(
+      (
+        await send(
+          "POST",
+          "/api/collections/notes/records",
+          { title: "Rejected", obsolete: "stale" },
+          token,
+        )
+      ).status,
+      400,
+    );
+    const snapshotPath = "/api/collections?format=snapshot";
+    const snapshot = await (
+      await send("GET", snapshotPath, undefined, token)
+    ).json();
+    assert.equal(snapshot.version, 1);
+    const copy = { ...snapshot.collections[0], name: "notes_copy" };
+    const imported = await send(
+      "POST",
+      snapshotPath,
+      {
+        id: "copy-notes",
+        parentRevision: "drop-obsolete",
+        snapshot: { ...snapshot, collections: [copy] },
+      },
+      token,
+    );
+    assert.equal(imported.status, 200);
+    const createdCopy = await send(
+      "POST",
+      "/api/collections/notes_copy/records",
+      {},
+      token,
+    );
+    assert.equal(createdCopy.status, 201);
+    const copiedNote = await createdCopy.json();
+    assert.deepEqual(copiedNote, { id: copiedNote.id, title: "Keep" });
+
+    const displayName = {
+      name: "display_name",
+      type: "text",
+      required: false,
+      hidden: false,
+    };
+    const nickname = {
+      name: "nickname",
+      type: "text",
+      required: false,
+      hidden: false,
+    };
+    const membersCreate = await send(
+      "POST",
+      "/api/collections",
+      {
+        id: "create-members",
+        parentRevision: "copy-notes",
+        name: "members",
+        kind: "auth",
+        fields: [displayName, nickname],
+        indexes: [
+          {
+            name: "idx_members_nickname",
+            fields: ["nickname"],
+            unique: false,
+          },
+        ],
+      },
+      token,
+    );
+    assert.equal(membersCreate.status, 201);
+    const members = (await membersCreate.json()).collection;
+    assert.deepEqual(members.fields, [
+      ...authCatalogFields,
+      displayName,
+      nickname,
+    ]);
+    const memberResponse = await send(
+      "POST",
+      "/api/collections/members/records",
+      {
+        email: "member@example.test",
+        password: credentials.password,
+        display_name: "Member",
+        nickname: "Nick",
+      },
+      token,
+    );
+    assert.equal(memberResponse.status, 201);
+    const member = await memberResponse.json();
+    assert.equal(member.display_name, "Member");
+    assert.equal(member.nickname, "Nick");
+
+    for (const [index, name] of [
+      "id",
+      "email",
+      "password_verifier",
+    ].entries()) {
+      const response = await send(
+        "PATCH",
+        "/api/collections/members",
+        {
+          id: `reject-members-${index}`,
+          parentRevision: "create-members",
+          fields: members.fields.filter((field) => field.name !== name),
+          indexes: members.indexes,
+        },
+        token,
+      );
+      assert.equal(response.status, 400);
+      assert.deepEqual(await response.json(), {
+        error: "invalid_collection",
+      });
+    }
+    assert.equal(
+      (
+        await send(
+          "PATCH",
+          "/api/collections/members",
+          {
+            id: "reject-members-email",
+            parentRevision: "create-members",
+            fields: members.fields.map((field) =>
+              field.name === "email" ? { ...field, required: false } : field,
+            ),
+            indexes: members.indexes,
+          },
+          token,
+        )
+      ).status,
+      400,
+    );
+
+    const dropNickname = await send(
+      "PATCH",
+      "/api/collections/members",
+      {
+        id: "drop-nickname",
+        parentRevision: "create-members",
+        fields: members.fields.filter(
+          ({ name }) =>
+            !["nickname", "created_at", "updated_at"].includes(name),
+        ),
+        indexes: [],
+      },
+      token,
+    );
+    assert.equal(dropNickname.status, 200);
+    assert.deepEqual((await dropNickname.json()).collection, {
+      name: "members",
+      kind: "auth",
+      fields: [
+        ...authCatalogFields.filter(({ generated }) => !generated),
+        displayName,
+      ],
+      indexes: [],
+    });
+    const survivingMember = await send(
+      "GET",
+      `/api/collections/members/records/${member.id}`,
+      undefined,
+      token,
+    );
+    assert.equal(survivingMember.status, 200);
+    const viewedMember = await survivingMember.json();
+    assert.deepEqual(viewedMember, { id: member.id, display_name: "Member" });
+    const memberLogin = await send(
+      "POST",
+      "/api/collections/members/auth-with-password",
+      {
+        email: "member@example.test",
+        password: credentials.password,
+      },
+    );
+    assert.equal(memberLogin.status, 200);
+    const me = await send(
+      "GET",
+      "/api/collections/members/auth/me",
+      undefined,
+      (await memberLogin.json()).token,
+    );
+    assert.equal(me.status, 200);
+    assert.deepEqual(await me.json(), viewedMember);
+  } finally {
+    await worker.dispose();
+  }
+
+  const { stdout } = await run("wrangler", [
+    "d1",
+    "execute",
+    "DB",
+    "--local",
+    "--persist-to",
+    persist,
+    "--json",
+    "--command",
+    `SELECT
+      (SELECT group_concat(name) FROM pragma_table_info('notes')) AS note_columns,
+      (SELECT group_concat(name) FROM pragma_table_info('members')) AS member_columns,
+      (SELECT count(*) FROM sqlite_schema WHERE type = 'index'
+        AND name IN ('idx_notes_obsolete', 'idx_members_nickname')) AS indexes,
+       (SELECT count(*) FROM notes) AS notes_count,
+      (SELECT display_name FROM members) AS member_name`,
+  ]);
+  assert.deepEqual(JSON.parse(stdout)[0].results, [
+    {
+      note_columns: "id,title",
+      member_columns: "id,email,password_verifier,display_name",
+      indexes: 0,
+      notes_count: 2,
+      member_name: "Member",
     },
   ]);
 });
@@ -1870,6 +2337,7 @@ test("a portable schema imports atomically and preserves destination-only defini
     name: "members",
     kind: "auth",
     fields: [
+      ...authCatalogFields,
       { name: "display_name", type: "text", required: false, hidden: false },
     ],
     indexes: [
@@ -1942,7 +2410,7 @@ test("a portable schema imports atomically and preserves destination-only defini
       (
         await send("POST", snapshotPath, {
           ...initial,
-          snapshot: { ...snapshot, version: 1 },
+          snapshot: { ...snapshot, version: 2 },
         })
       ).status,
       400,
@@ -1992,14 +2460,22 @@ test("a portable schema imports atomically and preserves destination-only defini
       200,
     );
 
+    const noteBody = {
+      name: "body",
+      type: "text",
+      required: false,
+      hidden: true,
+    };
     const extendedNotes = {
       ...notes,
-      fields: [
-        ...notes.fields,
-        { name: "body", type: "text", required: false, hidden: true },
-      ],
+      fields: [...notes.fields, noteBody],
     };
-    const tags = { name: "tags", kind: "base", fields: [], indexes: [] };
+    const tags = {
+      name: "tags",
+      kind: "base",
+      fields: builtInCatalogFields,
+      indexes: [],
+    };
     const extendedMembers = {
       ...members,
       fields: [
@@ -2011,7 +2487,7 @@ test("a portable schema imports atomically and preserves destination-only defini
       id: "import-more",
       parentRevision: "add-local",
       snapshot: {
-        version: 2,
+        version: 1,
         collections: [extendedMembers, extendedNotes, tags],
       },
     };
@@ -2030,7 +2506,7 @@ test("a portable schema imports atomically and preserves destination-only defini
         await send("POST", snapshotPath, {
           ...update,
           snapshot: {
-            version: 2,
+            version: 1,
             collections: [
               extendedMembers,
               extendedNotes,
@@ -2054,12 +2530,12 @@ test("a portable schema imports atomically and preserves destination-only defini
       applied: true,
     });
     assert.deepEqual(await (await send("GET", snapshotPath)).json(), {
-      version: 2,
+      version: 1,
       collections: [
         extendedMembers,
         {
           ...extendedNotes,
-          fields: [...notes.fields, localField, extendedNotes.fields[1]],
+          fields: [...notes.fields, localField, noteBody],
           indexes: [localIndex],
         },
         tags,
@@ -2536,8 +3012,10 @@ test("upgrading an existing bootstrap installs the current catalog, sessions, an
   ]);
   assert.deepEqual(JSON.parse(stdout)[0].results, [
     {
-      fields:
-        '[{"name":"email","type":"text","required":true,"unique":true,"hidden":true},{"name":"name","type":"text","required":true,"hidden":false}]',
+      fields: JSON.stringify([
+        ...authCatalogFields,
+        { name: "name", type: "text", required: true, hidden: false },
+      ]),
       indexes: "[]",
       admins: 0,
       sessions: 0,

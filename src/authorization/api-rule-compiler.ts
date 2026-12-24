@@ -2,6 +2,7 @@ import {
   type CollectionDefinition,
   type FieldDefinition,
   isCatalogTableName,
+  isPrivateAuthField,
 } from "../schema/collection-definition.ts";
 import { ApiRuleError, apiRuleLimits } from "./api-rule-lexer.ts";
 import { parseApiRule, type RuleExpression } from "./api-rule-parser.ts";
@@ -38,8 +39,6 @@ const authTypes = {
   collection: "text",
   is_admin: "boolean",
 } as const;
-const builtinFields = new Set(["id", "created_at", "updated_at"]);
-const privateAuthFields = new Set(["email", "password", "password_verifier"]);
 const numeric = (type: Scalar) => type === "integer" || type === "real";
 const identifier = /^[a-z][a-z0-9_]*$/;
 
@@ -77,15 +76,15 @@ export function compileApiRule(
     offset: number,
   ): SqlExpression {
     const definition = entry.fields.find(({ name }) => name === field);
-    const type = builtinFields.has(field) ? "text" : definition?.type;
+    const type = field === "id" ? "text" : definition?.type;
     if (
       !type ||
       !identifier.test(field) ||
-      (entry.kind === "auth" && privateAuthFields.has(field))
+      isPrivateAuthField(entry.kind, field)
     ) {
       reject(offset, `Unknown or private field '${field}'`);
     }
-    if (visible && !builtinFields.has(field) && definition?.hidden !== false) {
+    if (visible && field !== "id" && definition?.hidden !== false) {
       reject(offset, `Lookup field '${field}' is hidden`);
     }
     const key = `${entry.name}.${field}`;

@@ -28,12 +28,27 @@ test("base collection definitions compile deterministically to typed DDL", () =>
     'CREATE TABLE "tasks" ("id" TEXT PRIMARY KEY NOT NULL, "created_at" TEXT NOT NULL, "updated_at" TEXT NOT NULL, "title" TEXT NOT NULL, "done" INTEGER CHECK ("done" IN (0, 1)), "priority" INTEGER, "weight" REAL) STRICT',
     'CREATE UNIQUE INDEX "idx_tasks_title" ON "tasks" ("title")',
   ]);
-  assert.deepEqual(collection.fields[0], {
-    name: "title",
-    type: "text",
-    required: true,
-    hidden: false,
-  });
+  assert.deepEqual(collection.fields, [
+    { name: "id", type: "text", required: true, hidden: false },
+    {
+      name: "created_at",
+      type: "text",
+      required: true,
+      hidden: false,
+      generated: "onCreate",
+    },
+    {
+      name: "updated_at",
+      type: "text",
+      required: true,
+      hidden: false,
+      generated: "onCreateAndUpdate",
+    },
+    { name: "title", type: "text", required: true, hidden: false },
+    { name: "done", type: "boolean", required: false, hidden: false },
+    { name: "priority", type: "integer", required: false, hidden: false },
+    { name: "weight", type: "real", required: false, hidden: false },
+  ]);
 });
 
 test("collection definitions reject reserved names, invalid fields, and invalid indexes", () => {
@@ -72,16 +87,16 @@ test("editing field visibility changes only the catalog definition", () => {
 
 test("schema updates derive only compatible additions from the full definition", () => {
   const current = parseCollectionCreate(request);
+  assert.ok(current);
   const details = { name: "details", type: "text", hidden: false };
   const detailsIndex = { name: "idx_tasks_details", fields: ["details"] };
   const update = {
     id: "update-tasks",
     parentRevision: request.id,
-    fields: [...request.fields, details],
+    fields: [...current.fields, details],
     indexes: [...request.indexes, detailsIndex],
   };
   const desired = parseCollectionUpdate("tasks", update, "base");
-  assert.ok(current);
   assert.ok(desired);
   assert.equal(desired.schema.kind, "base");
   const delta = compileCollectionUpdate(current, desired.schema);
@@ -95,52 +110,107 @@ test("schema updates derive only compatible additions from the full definition",
   );
 
   for (const definition of [
-    { ...update, fields: [...request.fields, { ...details, required: true }] },
+    {
+      ...update,
+      fields: [...current.fields, { ...details, required: true }],
+    },
     {
       ...update,
       fields: [
-        { ...request.fields[0], type: "integer" },
-        ...request.fields.slice(1),
+        ...current.fields.map((field) =>
+          field.name === "title" ? { ...field, type: "integer" } : field,
+        ),
         details,
       ],
     },
-    { ...update, fields: [...request.fields.slice(0, -1), details] },
     { ...update, indexes: [detailsIndex] },
     {
       ...update,
       indexes: [{ ...request.indexes[0], unique: false }, detailsIndex],
     },
-    { ...update, fields: request.fields, indexes: request.indexes },
+    { ...update, fields: current.fields, indexes: request.indexes },
   ]) {
     const incompatible = parseCollectionUpdate("tasks", definition, "base");
     assert.ok(incompatible);
     assert.equal(compileCollectionUpdate(current, incompatible.schema), null);
   }
 
+  const authManaged = [
+    { name: "id", type: "text", required: true, hidden: false },
+    {
+      name: "created_at",
+      type: "text",
+      required: true,
+      hidden: false,
+      generated: "onCreate",
+    },
+    {
+      name: "updated_at",
+      type: "text",
+      required: true,
+      hidden: false,
+      generated: "onCreateAndUpdate",
+    },
+    { name: "email", type: "text", required: true, hidden: true },
+    {
+      name: "password_verifier",
+      type: "text",
+      required: true,
+      hidden: true,
+    },
+  ];
+  const displayName = { name: "display_name", type: "text" };
   const authUpdate = parseCollectionUpdate(
     "members",
     {
       id: "update-members",
       parentRevision: request.id,
-      fields: [{ name: "display_name", type: "text" }],
+      fields: [...authManaged, displayName],
       indexes: [],
     },
     "auth",
   );
   assert.ok(authUpdate);
   assert.equal(authUpdate.schema.kind, "auth");
+  for (const fields of [
+    authManaged.filter(({ name }) => name !== "id"),
+    authManaged.filter(({ name }) => name !== "email"),
+    [...authManaged, displayName, { name: "password", type: "text" }],
+  ]) {
+    assert.equal(
+      parseCollectionUpdate(
+        "members",
+        {
+          id: "update-members",
+          parentRevision: request.id,
+          fields,
+          indexes: [],
+        },
+        "auth",
+      ),
+      null,
+    );
+  }
+
+  const visibleEmail = parseCollectionUpdate(
+    "members",
+    {
+      id: "update-members",
+      parentRevision: request.id,
+      fields: [
+        ...authManaged.map((field) =>
+          field.name === "email" ? { ...field, hidden: false } : field,
+        ),
+        displayName,
+      ],
+      indexes: [],
+    },
+    "auth",
+  );
+  assert.ok(visibleEmail);
   assert.equal(
-    parseCollectionUpdate(
-      "members",
-      {
-        id: "update-members",
-        parentRevision: request.id,
-        fields: [{ name: "email", type: "text" }],
-        indexes: [],
-      },
-      "auth",
-    ),
-    null,
+    visibleEmail.schema.fields.find(({ name }) => name === "email")?.hidden,
+    false,
   );
 });
 
@@ -159,7 +229,7 @@ test("snapshot changes preserve unmentioned fields and indexes", () => {
   ]);
   assert.deepEqual(update?.collection.fields, [
     ...current.fields,
-    ...desired.fields,
+    { name: "details", type: "text", required: false, hidden: false },
   ]);
   assert.deepEqual(update?.collection.indexes, current.indexes);
   const conflicting = parseCollectionCreate({

@@ -2,12 +2,12 @@ import type { CatalogCollection } from "../collections/catalog";
 import {
   type CollectionSchema,
   hasOnlyKeys,
-  parseCollectionCreate,
+  parseCollectionDefinition,
   parseSchemaApplyIdentity,
   type SchemaApplyIdentity,
 } from "./collection-definition";
 
-const snapshotVersion = 2;
+const snapshotVersion = 1;
 
 interface SchemaSnapshot {
   version: typeof snapshotVersion;
@@ -65,9 +65,8 @@ export function parseCollectionSnapshotImport(
     ) {
       return null;
     }
-    const collection = parseCollectionCreate({
-      ...identity,
-      ...definition,
+    const collection = parseCollectionDefinition(definition, {
+      exactFields: true,
     });
     if (!collection) return null;
     for (const name of [
@@ -77,7 +76,7 @@ export function parseCollectionSnapshotImport(
       if (objectNames.has(name)) return null;
       objectNames.add(name);
     }
-    collections.push(collection);
+    collections.push({ ...identity, ...collection });
   }
   return { ...identity, collections };
 }

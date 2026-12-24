@@ -1,6 +1,53 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { parseNewRecordValues } from "../src/records/values.ts";
+import {
+  parseNewRecordValues,
+  parseRecordUpdate,
+} from "../src/records/values.ts";
+import { parseCollectionCreate } from "../src/schema/collection-definition.ts";
+
+test("field attributes supply create defaults and validate explicit values", () => {
+  const create = (fields) =>
+    parseCollectionCreate({
+      id: "attributes",
+      parentRevision: "root",
+      name: "tasks",
+      kind: "base",
+      fields,
+    });
+  const status = {
+    name: "status",
+    type: "text",
+    required: true,
+    default: "draft",
+    checks: { oneOf: ["draft", "published"], minLength: 3, maxLength: 12 },
+    description: "Publication state.",
+  };
+  const quantity = {
+    name: "quantity",
+    type: "integer",
+    default: 1,
+    checks: { min: 1, max: 100 },
+  };
+  const collection = create([status, quantity]);
+  assert.ok(collection);
+  const fields = collection.fields.slice(3);
+  assert.deepEqual(parseNewRecordValues(fields, {}), ["draft", 1]);
+  assert.deepEqual(parseNewRecordValues(fields, { quantity: null }), [
+    "draft",
+    null,
+  ]);
+  assert.equal(parseNewRecordValues(fields, { status: null }), null);
+  assert.equal(parseNewRecordValues(fields, { status: "unknown" }), null);
+  assert.equal(parseNewRecordValues(fields, { quantity: 101 }), null);
+  assert.deepEqual(parseRecordUpdate(fields, { quantity: 100 }), [
+    ["quantity", 100],
+  ]);
+  assert.equal(parseRecordUpdate(fields, { quantity: 0 }), null);
+  assert.equal(create([{ ...status, default: "unknown" }]), null);
+  assert.equal(create([{ ...status, checks: { min: 1 } }]), null);
+  assert.equal(create([{ ...quantity, checks: { min: 5, max: 2 } }]), null);
+});
 
 test("record creation validates scalar values and normalizes nullable fields", () => {
   const fields = [

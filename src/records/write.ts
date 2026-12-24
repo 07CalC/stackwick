@@ -4,9 +4,16 @@ import type {
 } from "../authorization/record-rules";
 import type { WritableRecordCollection } from "../collections/catalog";
 import type { CollectionSchemaDatabase } from "../schema/apply-collection";
-import type { FieldDefinition } from "../schema/collection-definition";
+import {
+  type FieldDefinition,
+  isPrivateAuthField,
+} from "../schema/collection-definition";
 import { currentSchemaRevisionSql } from "../schema/revision";
-import { projectCollectionRecord, type RecordColumns } from "./projection";
+import {
+  projectCollectionRecord,
+  publicRecordFields,
+  type RecordColumns,
+} from "./projection";
 import {
   parseNewRecordValues,
   parseRecordUpdate,
@@ -25,15 +32,8 @@ export type UpdateRecordResult =
   | { status: RecordWriteFailure | "record_missing" };
 export type DeleteRecordResult = "deleted" | "missing" | DeleteRecordFailure;
 
-const builtIns = ["id", "created_at", "updated_at"];
-
 function returningColumns(fields: readonly FieldDefinition[]): string {
-  return [
-    ...builtIns,
-    ...fields.filter((field) => !field.hidden).map(({ name }) => name),
-  ]
-    .map((name) => `"${name}"`)
-    .join(", ");
+  return fields.map(({ name }) => `"${name}"`).join(", ");
 }
 
 function isUniqueConflict(error: unknown): boolean {
@@ -66,16 +66,18 @@ export async function insertCollectionRecord(
   ][] = [],
 ): Promise<CreateRecordResult> {
   const { name: table, fields, catalogFields, revision } = target;
+  const visible = publicRecordFields(target.kind, catalogFields);
+  const generated = catalogFields.filter(({ generated }) => generated);
   const columns = [
-    ...builtIns,
+    "id",
+    ...generated.map(({ name }) => name),
     ...fields.map(({ name }) => name),
     ...identity.map(([name]) => name),
   ];
   const now = new Date().toISOString();
   const stored = [
     crypto.randomUUID(),
-    now,
-    now,
+    ...generated.map(() => now),
     ...values,
     ...identity.map(([, value]) => value),
   ];
@@ -95,7 +97,7 @@ export async function insertCollectionRecord(
           SELECT ${projectedValues.join(", ")} FROM (SELECT ? AS input_json)
         ) AS rule_new
         WHERE ${currentSchemaRevisionSql} = ? AND (${rule.sql})
-        RETURNING ${returningColumns(fields)}
+        RETURNING ${returningColumns(visible)}
       `)
         .bind(JSON.stringify(stored), revision, ...rule.bindings),
       db.prepare(`SELECT ${currentSchemaRevisionSql} AS revision`),
@@ -104,7 +106,7 @@ export async function insertCollectionRecord(
     if (row)
       return {
         status: "created",
-        record: projectCollectionRecord(catalogFields, row),
+        record: projectCollectionRecord(visible, row),
       };
     const [current] = state.results as { revision: string }[];
     if (!current) throw new Error("Record create state is unavailable");
@@ -139,36 +141,40 @@ export async function writeRecordUpdate(
 ): Promise<UpdateRecordResult> {
   if (changes.length === 0) return { status: "invalid" };
 
-  const { name: table, fields, catalogFields, revision } = target;
-  const values = changes.map(([, value]) => value);
+  const { name: table, catalogFields, revision } = target;
+  const visible = publicRecordFields(target.kind, catalogFields);
+  const now = new Date().toISOString();
+  const updates: RecordFieldValue[] = [
+    ...changes,
+    ...catalogFields.flatMap(({ name, generated }): RecordFieldValue[] =>
+      generated === "onCreateAndUpdate" ? [[name, now]] : [],
+    ),
+  ];
+  const values = updates.map(([, value]) => value);
   const patchValues = new Map(
-    changes.map(([name], index) => [
+    updates.map(([name], index) => [
       name,
       `json_extract(__rule_patch.input_json, '$[${index}]')`,
     ]),
   );
-  const assignments = [
-    "updated_at = __rule_patch.timestamp",
-    ...changes.map(([name]) => `"${name}" = ${patchValues.get(name)}`),
-  ];
+  const assignments = [...patchValues].map(
+    ([name, value]) => `"${name}" = ${value}`,
+  );
   // The candidate and SET expressions use the same patch values. Explicit
   // nulls stay null; only omitted fields fall back to the stored row.
-  const candidate = [...builtIns, ...fields.map(({ name }) => name)].map(
-    (name) => {
-      const value =
-        name === "updated_at"
-          ? "__rule_patch.timestamp"
-          : (patchValues.get(name) ?? `rule_record."${name}"`);
+  const candidate = catalogFields
+    .filter(({ name }) => !isPrivateAuthField(target.kind, name))
+    .map(({ name }) => {
+      const value = patchValues.get(name) ?? `rule_record."${name}"`;
       return `${value} AS "${name}"`;
-    },
-  );
+    });
 
   try {
     const result = await writeRecordById<BaseRecord>(
       db,
       db
         .prepare(`
-          WITH __rule_patch(timestamp, input_json) AS (VALUES (?, ?))
+          WITH __rule_patch(input_json) AS (VALUES (?))
           UPDATE "${table}" AS rule_record
           SET ${assignments.join(", ")}
           FROM __rule_patch
@@ -176,10 +182,9 @@ export async function writeRecordUpdate(
             AND (${gate.sql})
             AND EXISTS (SELECT 1 FROM (SELECT ${candidate.join(", ")}) AS rule_new
               WHERE ${filter.sql})
-          RETURNING ${returningColumns(fields)}
+          RETURNING ${returningColumns(visible)}
         `)
         .bind(
-          new Date().toISOString(),
           JSON.stringify(values),
           id,
           revision,
@@ -192,7 +197,7 @@ export async function writeRecordUpdate(
     if (typeof result === "string") return { status: result };
     return {
       status: "updated",
-      record: projectCollectionRecord(catalogFields, result),
+      record: projectCollectionRecord(visible, result),
     };
   } catch (error) {
     if (isUniqueConflict(error)) return { status: "conflict" };

@@ -7,7 +7,8 @@ import type { CollectionSchemaDatabase } from "../schema/apply-collection";
 import {
   type FieldDefinition,
   isCatalogTableName,
-  parseWritableRecordFields,
+  isPrivateAuthField,
+  parseAppliedRecordFields,
 } from "../schema/collection-definition";
 import { currentSchemaRevisionSql } from "../schema/revision";
 
@@ -25,7 +26,7 @@ export interface WritableRecordCollection {
   kind: "base" | "auth";
   isSystem: boolean;
   fields: FieldDefinition[];
-  catalogFields: unknown[];
+  catalogFields: FieldDefinition[];
   revision: string;
 }
 
@@ -113,12 +114,18 @@ export async function readRecordCollectionWithRule(
   const isSystem = row.is_system === 1;
   if (!isCatalogTableName(row.name, isSystem))
     throw new Error("Invalid applied collection name");
-  const catalogFields = JSON.parse(row.fields);
+  const catalogFields = parseAppliedRecordFields(
+    row.kind,
+    JSON.parse(row.fields),
+  );
   return {
     name: row.name,
     kind: row.kind,
     isSystem,
-    fields: parseWritableRecordFields(row.kind, catalogFields),
+    fields: catalogFields.filter(
+      ({ name, generated }) =>
+        name !== "id" && !generated && !isPrivateAuthField(row.kind, name),
+    ),
     catalogFields,
     revision: row.revision,
     rule: row.rule,

@@ -26,6 +26,40 @@ test("migrations install only the fixed admin rules and preserve system protecti
     return JSON.parse(stdout)[0].results;
   };
   await run("wrangler", ["d1", "migrations", "apply", "DB", ...target]);
+  assert.deepEqual(
+    JSON.parse(
+      (
+        await execute(
+          "SELECT fields FROM __collections WHERE name = '__admins'",
+        )
+      )[0].fields,
+    ),
+    [
+      { name: "id", type: "text", required: true, hidden: false },
+      {
+        name: "created_at",
+        type: "text",
+        required: true,
+        hidden: false,
+        generated: "onCreate",
+      },
+      {
+        name: "updated_at",
+        type: "text",
+        required: true,
+        hidden: false,
+        generated: "onCreateAndUpdate",
+      },
+      { name: "email", type: "text", required: true, hidden: true },
+      {
+        name: "password_verifier",
+        type: "text",
+        required: true,
+        hidden: true,
+      },
+      { name: "name", type: "text", required: true, hidden: false },
+    ],
+  );
   await execute(
     "INSERT INTO __collections (name, kind) VALUES ('notes', 'base')",
   );

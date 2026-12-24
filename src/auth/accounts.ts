@@ -5,6 +5,7 @@ import type {
 import type { WritableRecordCollection } from "../collections/catalog";
 import {
   projectCollectionRecord,
+  publicRecordFields,
   type RecordColumns,
 } from "../records/projection";
 import { parseNewRecordValues, parseRecordChanges } from "../records/values";
@@ -15,7 +16,7 @@ import {
   writeRecordUpdate,
 } from "../records/write";
 import type { CollectionSchemaDatabase } from "../schema/apply-collection";
-import { visibleAuthFields } from "../schema/collection-definition";
+import { parseAppliedRecordFields } from "../schema/collection-definition";
 import { currentSchemaRevisionSql } from "../schema/revision";
 import { createPasswordVerifier } from "./password";
 import {
@@ -92,13 +93,13 @@ export async function readCollectionIdentity(
   if (!token || !sessionTokenPattern.test(token)) return null;
 
   const { name: table, fields, isSystem, revision } = collection;
-  const visibleFields = visibleAuthFields(fields);
-  const columns = [
-    "account.id",
-    "account.created_at",
-    "account.updated_at",
-    ...visibleFields.map((field) => `account."${field.name}"`),
-  ].join(", ");
+  const visibleFields = publicRecordFields(
+    "auth",
+    parseAppliedRecordFields("auth", fields),
+  );
+  const columns = visibleFields
+    .map(({ name }) => `account."${name}"`)
+    .join(", ");
   // Reserved SQL alias cannot collide with a declared application field.
   const identity = await db
     .prepare(`

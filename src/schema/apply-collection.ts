@@ -12,8 +12,8 @@ import {
   type CollectionUpdate,
   compileCollection,
   compileCollectionUpdate,
-  parseCollectionCreate,
-  parseWritableRecordFields,
+  parseAppliedRecordFields,
+  parseCollectionDefinition,
   type SchemaApplyIdentity,
 } from "./collection-definition";
 import { currentSchemaRevisionSql } from "./revision";
@@ -127,12 +127,17 @@ export async function updateCollection(
     return { status: "missing" };
   if (current.is_system) return { status: "invalid" };
 
-  const applied = parseCollectionCreate({
-    ...desired,
-    fields: JSON.parse(current.fields),
-    indexes: JSON.parse(current.indexes),
-  });
+  const applied = parseCollectionDefinition(
+    {
+      name: desired.name,
+      kind: desired.kind,
+      fields: JSON.parse(current.fields),
+      indexes: JSON.parse(current.indexes),
+    },
+    { exactFields: true },
+  );
   if (!applied) throw new Error("Invalid applied collection");
+  const currentSchema = { ...desired, ...applied };
   const existingVisibility = new Map(
     applied.fields.map(({ name, hidden }) => [name, hidden]),
   );
@@ -147,11 +152,11 @@ export async function updateCollection(
           },
     ),
   };
-  const schemaUpdate = compileCollectionUpdate(applied, next);
+  const schemaUpdate = compileCollectionUpdate(currentSchema, next);
   const update =
     schemaUpdate ??
     (Object.keys(rules).length > 0
-      ? compileCollectionUpdate(applied, next, "edit", true)
+      ? compileCollectionUpdate(currentSchema, next, "edit", true)
       : null);
   if (!update) return { status: "invalid" };
 
@@ -166,7 +171,7 @@ export async function updateCollection(
     fields:
       entry.name === desired.name
         ? update.collection.fields
-        : parseWritableRecordFields(entry.kind, entry.fields),
+        : parseAppliedRecordFields(entry.kind, entry.fields),
   }));
   const writes = schemaUpdate
     ? updateCollectionWrites(db, schemaUpdate)
@@ -204,12 +209,20 @@ export async function updateCollection(
       if (source === null) delete nextRules[operation];
       else nextRules[operation] = source;
     }
-    if (
-      applied.fields.some(
-        (field, index) =>
-          field.hidden !== update.collection.fields[index].hidden,
-      )
-    ) {
+    const previousFields = new Map(
+      applied.fields.map((field) => [field.name, field]),
+    );
+    const nextFieldNames = new Set(
+      update.collection.fields.map((field) => field.name),
+    );
+    const visibilityChanged = update.collection.fields.some((field) => {
+      const previous = previousFields.get(field.name);
+      return previous !== undefined && previous.hidden !== field.hidden;
+    });
+    const fieldsRemoved = applied.fields.some(
+      (field) => !nextFieldNames.has(field.name),
+    );
+    if (visibilityChanged || fieldsRemoved) {
       for (const entry of catalog.collections) {
         if (entry.isSystem) continue;
         const sources = entry.name === desired.name ? nextRules : entry.rules;
@@ -281,13 +294,21 @@ export async function importCollectionSnapshot(
     } else {
       if (entry.isSystem || entry.kind !== desired.kind)
         return { status: "conflict" };
-      const applied = parseCollectionCreate({
-        ...desired,
-        fields: entry.fields,
-        indexes: entry.indexes,
-      });
+      const applied = parseCollectionDefinition(
+        {
+          name: entry.name,
+          kind: entry.kind,
+          fields: entry.fields,
+          indexes: entry.indexes,
+        },
+        { exactFields: true },
+      );
       if (!applied) throw new Error("Invalid applied collection");
-      const update = compileCollectionUpdate(applied, desired, "snapshot");
+      const update = compileCollectionUpdate(
+        { ...desired, ...applied },
+        desired,
+        "snapshot",
+      );
       if (!update) return { status: "conflict" };
       if (update.statements.length === 0) continue;
       collectionWrites = updateCollectionWrites(db, update);

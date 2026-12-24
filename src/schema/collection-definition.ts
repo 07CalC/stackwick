@@ -2,6 +2,13 @@ import {
   editableRuleOperations,
   type RuleEdits,
 } from "../authorization/rule-storage.ts";
+import {
+  acceptsFieldValue,
+  type FieldChecks,
+  type FieldType,
+  type FieldValue,
+  isFieldScalar,
+} from "./field-values.ts";
 
 const scalarTypes = {
   text: "TEXT",
@@ -10,13 +17,15 @@ const scalarTypes = {
   boolean: "INTEGER",
 } as const;
 
-type ScalarType = keyof typeof scalarTypes;
-
 export interface FieldDefinition {
   name: string;
-  type: ScalarType;
+  type: FieldType;
   required: boolean;
   hidden: boolean;
+  default?: FieldValue;
+  checks?: FieldChecks;
+  description?: string;
+  generated?: "onCreate" | "onCreateAndUpdate";
 }
 
 interface IndexDefinition {
@@ -42,8 +51,46 @@ export interface CollectionUpdate {
   rules: RuleEdits;
 }
 
-const builtInFields = ["id", "created_at", "updated_at"];
 const reservedAuthFields = new Set(["email", "password", "password_verifier"]);
+const builtInFieldDefinitions: readonly FieldDefinition[] = [
+  { name: "id", type: "text", required: true, hidden: false },
+  {
+    name: "created_at",
+    type: "text",
+    required: true,
+    hidden: false,
+    generated: "onCreate",
+  },
+  {
+    name: "updated_at",
+    type: "text",
+    required: true,
+    hidden: false,
+    generated: "onCreateAndUpdate",
+  },
+];
+const authManagedFieldDefinitions: readonly FieldDefinition[] = [
+  { name: "email", type: "text", required: true, hidden: true },
+  {
+    name: "password_verifier",
+    type: "text",
+    required: true,
+    hidden: true,
+  },
+];
+
+export function defaultCollectionFields(
+  kind: CollectionDefinition["kind"],
+): FieldDefinition[] {
+  return [
+    ...builtInFieldDefinitions,
+    ...(kind === "auth" ? authManagedFieldDefinitions : []),
+  ];
+}
+
+function protectedCollectionFields(kind: CollectionDefinition["kind"]) {
+  return defaultCollectionFields(kind).filter(({ generated }) => !generated);
+}
 
 export function hasOnlyKeys(
   input: unknown,
@@ -92,9 +139,81 @@ export function isCatalogTableName(name: string, isSystem: boolean): boolean {
   return isSystem ? /^__[a-z][a-z0-9_]*$/.test(name) : isSchemaName(name);
 }
 
+function parseFieldChecks(type: FieldType, input: unknown): FieldChecks | null {
+  if (!hasOnlyKeys(input, ["oneOf", "min", "max", "minLength", "maxLength"]))
+    return null;
+  const { oneOf, min, max, minLength, maxLength } = input;
+  const checks: FieldChecks = {};
+  if (oneOf !== undefined) {
+    if (
+      !Array.isArray(oneOf) ||
+      oneOf.length === 0 ||
+      new Set(oneOf).size !== oneOf.length ||
+      !oneOf.every((value) => isFieldScalar(type, value))
+    ) {
+      return null;
+    }
+    checks.oneOf = oneOf;
+  }
+  for (const [name, value] of [
+    ["min", min],
+    ["max", max],
+  ] as const) {
+    if (value === undefined) continue;
+    if (
+      (type !== "integer" && type !== "real") ||
+      typeof value !== "number" ||
+      !isFieldScalar(type, value)
+    )
+      return null;
+    checks[name] = value;
+  }
+  for (const [name, value] of [
+    ["minLength", minLength],
+    ["maxLength", maxLength],
+  ] as const) {
+    if (value === undefined) continue;
+    if (
+      type !== "text" ||
+      typeof value !== "number" ||
+      !Number.isSafeInteger(value) ||
+      value < 0
+    ) {
+      return null;
+    }
+    checks[name] = value;
+  }
+  if (
+    (checks.min ?? -Infinity) > (checks.max ?? Infinity) ||
+    (checks.minLength ?? 0) > (checks.maxLength ?? Infinity)
+  ) {
+    return null;
+  }
+  return checks;
+}
+
 function parseField(input: unknown): FieldDefinition | null {
-  if (!hasOnlyKeys(input, ["name", "type", "required", "hidden"])) return null;
-  const { name, type, required = false, hidden = false } = input;
+  if (
+    !hasOnlyKeys(input, [
+      "name",
+      "type",
+      "required",
+      "hidden",
+      "default",
+      "checks",
+      "description",
+      "generated",
+    ])
+  )
+    return null;
+  const {
+    name,
+    type,
+    required = false,
+    hidden = false,
+    description,
+    generated,
+  } = input;
   if (
     !isSchemaName(name) ||
     name === "rowid" ||
@@ -102,63 +221,96 @@ function parseField(input: unknown): FieldDefinition | null {
     typeof type !== "string" ||
     !Object.hasOwn(scalarTypes, type) ||
     typeof required !== "boolean" ||
-    typeof hidden !== "boolean"
+    typeof hidden !== "boolean" ||
+    (description !== undefined && typeof description !== "string") ||
+    (generated !== undefined &&
+      (type !== "text" ||
+        (generated !== "onCreate" && generated !== "onCreateAndUpdate") ||
+        Object.hasOwn(input, "default") ||
+        Object.hasOwn(input, "checks")))
   ) {
     return null;
   }
-  return { name, type: type as ScalarType, required, hidden };
-}
-
-export function visibleRecordFields(
-  fields: readonly Record<string, unknown>[],
-): FieldDefinition[] {
-  const visible: FieldDefinition[] = [];
-  for (const definition of fields) {
-    if (definition.hidden !== false) continue;
-    const field = parseField(definition);
-    if (!field || builtInFields.includes(field.name))
-      throw new Error("Invalid visible record field");
-    visible.push(field);
+  const field: FieldDefinition = {
+    name,
+    type: type as FieldType,
+    required,
+    hidden,
+  };
+  if (input.checks !== undefined) {
+    const checks = parseFieldChecks(field.type, input.checks);
+    if (!checks) return null;
+    if (Object.keys(checks).length) field.checks = checks;
   }
-  return visible;
+  if (Object.hasOwn(input, "default")) {
+    if (!acceptsFieldValue(field, input.default)) return null;
+    field.default = input.default;
+  }
+  if (description !== undefined) field.description = description;
+  if (generated !== undefined) field.generated = generated;
+  return field;
 }
 
-// Parse stored catalog fields for record write validation. Auth credential
-// columns are owned by the auth module and excluded from application fields.
-export function parseWritableRecordFields(
+function parseCatalogFields(
+  kind: CollectionDefinition["kind"],
+  fields: readonly unknown[],
+  exactFields: boolean,
+): FieldDefinition[] | null {
+  const protectedFields = protectedCollectionFields(kind);
+  const defaults = exactFields
+    ? protectedFields
+    : defaultCollectionFields(kind);
+  const defaultsByName = new Map(defaults.map((field) => [field.name, field]));
+  const parsed = new Map<string, FieldDefinition>();
+
+  for (const definition of fields) {
+    const field = parseField(definition);
+    if (!field || parsed.has(field.name)) return null;
+    const preset = defaultsByName.get(field.name);
+    if (preset) {
+      if (
+        field.type !== preset.type ||
+        field.required !== preset.required ||
+        field.default !== undefined ||
+        field.checks !== undefined ||
+        (field.generated !== undefined && field.generated !== preset.generated)
+      ) {
+        return null;
+      }
+      if (!Object.hasOwn(definition as object, "hidden"))
+        field.hidden = preset.hidden;
+      if (preset.generated !== undefined) field.generated = preset.generated;
+    } else if (isPrivateAuthField(kind, field.name)) {
+      return null;
+    }
+    parsed.set(field.name, field);
+  }
+
+  if (exactFields) {
+    return protectedFields.every(({ name }) => parsed.has(name))
+      ? [...parsed.values()]
+      : null;
+  }
+  return [
+    ...defaults.map((field) => parsed.get(field.name) ?? { ...field }),
+    ...[...parsed.values()].filter(({ name }) => !defaultsByName.has(name)),
+  ];
+}
+
+export function parseAppliedRecordFields(
   kind: CollectionDefinition["kind"],
   fields: readonly unknown[],
 ): FieldDefinition[] {
-  const fieldNames = new Set(builtInFields);
-  const parsedFields: FieldDefinition[] = [];
-  for (const definition of fields) {
-    if (
-      kind === "auth" &&
-      typeof definition === "object" &&
-      definition !== null &&
-      "name" in definition &&
-      typeof definition.name === "string" &&
-      reservedAuthFields.has(definition.name)
-    ) {
-      continue;
-    }
-    const field = parseField(definition);
-    if (!field || fieldNames.has(field.name))
-      throw new Error("Invalid applied record field");
-    fieldNames.add(field.name);
-    parsedFields.push(field);
-  }
+  const parsedFields = parseCatalogFields(kind, fields, true);
+  if (!parsedFields) throw new Error("Invalid applied record field");
   return parsedFields;
 }
 
-export function visibleAuthFields(
-  fields: readonly Record<string, unknown>[],
-): FieldDefinition[] {
-  return visibleRecordFields(
-    fields.filter(
-      ({ name }) => typeof name !== "string" || !reservedAuthFields.has(name),
-    ),
-  );
+export function isPrivateAuthField(
+  kind: CollectionDefinition["kind"],
+  name: string,
+) {
+  return kind === "auth" && reservedAuthFields.has(name);
 }
 
 function parseIndex(
@@ -204,6 +356,7 @@ export function parseCollectionCreate(input: unknown): CollectionSchema | null {
 
 export function parseCollectionDefinition(
   input: unknown,
+  { exactFields = false }: { exactFields?: boolean } = {},
 ): CollectionDefinition | null {
   if (!hasOnlyKeys(input, ["name", "kind", "fields", "indexes"])) return null;
   const { name, kind, fields = [], indexes = [] } = input;
@@ -216,20 +369,9 @@ export function parseCollectionDefinition(
     return null;
   }
 
-  const fieldNames = new Set(builtInFields);
-  const parsedFields: FieldDefinition[] = [];
-  for (const definition of fields) {
-    const field = parseField(definition);
-    if (
-      !field ||
-      fieldNames.has(field.name) ||
-      (kind === "auth" && reservedAuthFields.has(field.name))
-    ) {
-      return null;
-    }
-    fieldNames.add(field.name);
-    parsedFields.push(field);
-  }
+  const parsedFields = parseCatalogFields(kind, fields, exactFields);
+  if (!parsedFields) return null;
+  const fieldNames = new Set(parsedFields.map(({ name }) => name));
 
   const objectNames = new Set([name]);
   const parsedIndexes: IndexDefinition[] = [];
@@ -265,7 +407,7 @@ export function parseCollectionUpdate(
   ) {
     return null;
   }
-  const { rules: inputRules, ...definition } = input;
+  const { rules: inputRules } = input;
   const rules: RuleEdits = {};
   if (inputRules !== undefined) {
     if (!hasOnlyKeys(inputRules, [...editableRuleOperations])) return null;
@@ -276,12 +418,24 @@ export function parseCollectionUpdate(
       rules[operation] = source;
     }
   }
-  const schema = parseCollectionCreate({ ...definition, name, kind });
-  if (!schema) return null;
+  const identity = parseSchemaApplyIdentity(input);
+  const parsed = parseCollectionDefinition(
+    { name, kind, fields: input.fields, indexes: input.indexes },
+    { exactFields: true },
+  );
+  if (!identity || !parsed) return null;
+  const schema = { ...identity, ...parsed };
   const explicitVisibility = new Set<string>();
-  for (const [index, field] of schema.fields.entries()) {
-    if (Object.hasOwn(input.fields[index], "hidden"))
+  for (const field of input.fields) {
+    if (
+      typeof field === "object" &&
+      field !== null &&
+      "name" in field &&
+      typeof field.name === "string" &&
+      Object.hasOwn(field, "hidden")
+    ) {
       explicitVisibility.add(field.name);
+    }
   }
   return { schema, explicitVisibility, rules };
 }
@@ -298,19 +452,19 @@ function compileIndex(collection: string, index: IndexDefinition): string {
   return `CREATE ${index.unique ? "UNIQUE " : ""}INDEX "${index.name}" ON "${collection}" (${fields})`;
 }
 
+function compileTableColumn(
+  kind: CollectionDefinition["kind"],
+  field: FieldDefinition,
+): string {
+  if (field.name === "id") return '"id" TEXT PRIMARY KEY NOT NULL';
+  const unique = kind === "auth" && field.name === "email" ? " UNIQUE" : "";
+  return `${compileColumn(field)}${unique}`;
+}
+
 export function compileCollection(collection: CollectionSchema): string[] {
-  // Auth owns these columns and the per-table email uniqueness constraint.
-  const authColumns =
-    collection.kind === "auth"
-      ? ['"email" TEXT NOT NULL UNIQUE', '"password_verifier" TEXT NOT NULL']
-      : [];
-  const columns = [
-    '"id" TEXT PRIMARY KEY NOT NULL',
-    '"created_at" TEXT NOT NULL',
-    '"updated_at" TEXT NOT NULL',
-    ...authColumns,
-    ...collection.fields.map(compileColumn),
-  ];
+  const columns = collection.fields.map((field) =>
+    compileTableColumn(collection.kind, field),
+  );
   return [
     `CREATE TABLE "${collection.name}" (${columns.join(", ")}) STRICT`,
     ...collection.indexes.map((index) => compileIndex(collection.name, index)),
@@ -346,53 +500,113 @@ export function compileCollectionUpdate(
   statements: string[];
   indexNames: string[];
 } | null {
+  if (current.kind !== desired.kind) return null;
   const preserveUnmentioned = mode === "snapshot";
-  const desiredVisibility = new Map(
-    desired.fields.map(({ name, hidden }) => [name, hidden]),
+  const currentByName = new Map(
+    current.fields.map((field) => [field.name, field]),
   );
-  const existingFields = preserveUnmentioned
-    ? current.fields
-    : current.fields.map((field) => ({
-        ...field,
-        hidden: desiredVisibility.get(field.name) ?? field.hidden,
-      }));
-  const visibilityChanged = existingFields.some(
-    (field, index) => field.hidden !== current.fields[index].hidden,
+  const desiredByName = new Map(
+    desired.fields.map((field) => [field.name, field]),
   );
-  const fields = findAdditions(
-    existingFields,
-    desired.fields,
-    preserveUnmentioned,
+  if (
+    protectedCollectionFields(desired.kind).some(
+      ({ name }) => !currentByName.has(name) || !desiredByName.has(name),
+    )
+  )
+    return null;
+
+  const additions: FieldDefinition[] = [];
+  for (const field of desired.fields) {
+    const previous = currentByName.get(field.name);
+    if (!previous) {
+      additions.push(field);
+      continue;
+    }
+    if (
+      previous.type !== field.type ||
+      previous.required !== field.required ||
+      previous.generated !== field.generated ||
+      JSON.stringify(previous.checks) !== JSON.stringify(field.checks) ||
+      (preserveUnmentioned &&
+        JSON.stringify(previous) !== JSON.stringify(field))
+    ) {
+      return null;
+    }
+  }
+
+  const removals = preserveUnmentioned
+    ? []
+    : current.fields.filter(({ name }) => !desiredByName.has(name));
+  const removedFieldNames = new Set(removals.map(({ name }) => name));
+  const nextFields: FieldDefinition[] = [];
+  let metadataChanged = false;
+  for (const existing of current.fields) {
+    if (preserveUnmentioned) {
+      nextFields.push({ ...existing });
+      continue;
+    }
+    const requested = desiredByName.get(existing.name);
+    if (!requested) continue;
+    if (JSON.stringify(requested) !== JSON.stringify(existing))
+      metadataChanged = true;
+    nextFields.push(requested);
+  }
+  nextFields.push(...additions.map((field) => ({ ...field })));
+
+  const desiredIndexNames = new Set(desired.indexes.map(({ name }) => name));
+  const removedIndexes = preserveUnmentioned
+    ? []
+    : current.indexes.filter(({ name }) => !desiredIndexNames.has(name));
+  if (
+    removedIndexes.some(
+      (index) => !index.fields.some((field) => removedFieldNames.has(field)),
+    )
+  ) {
+    return null;
+  }
+  const retainedIndexes = current.indexes.filter(
+    (index) => !removedIndexes.includes(index),
   );
-  const indexes = findAdditions(
-    current.indexes,
+  const indexAdditions = findAdditions(
+    retainedIndexes,
     desired.indexes,
     preserveUnmentioned,
   );
   if (
-    !fields ||
-    !indexes ||
-    fields.some((field) => field.required) ||
+    !indexAdditions ||
+    additions.some((field) => field.required) ||
     (!preserveUnmentioned &&
       !allowUnchanged &&
-      !visibilityChanged &&
-      fields.length + indexes.length === 0)
-  )
+      !metadataChanged &&
+      additions.length +
+        removals.length +
+        removedIndexes.length +
+        indexAdditions.length ===
+        0)
+  ) {
     return null;
+  }
 
   return {
     collection: {
       ...desired,
-      fields: [...existingFields, ...fields],
-      indexes: [...current.indexes, ...indexes],
+      fields: nextFields,
+      indexes: [
+        ...retainedIndexes.map((index) => ({ ...index })),
+        ...indexAdditions.map((index) => ({ ...index })),
+      ],
     },
     statements: [
-      ...fields.map(
+      ...removedIndexes.map((index) => `DROP INDEX "${index.name}"`),
+      ...removals.map(
+        ({ name }) => `ALTER TABLE "${desired.name}" DROP COLUMN "${name}"`,
+      ),
+      ...additions.map(
         (field) =>
           `ALTER TABLE "${desired.name}" ADD COLUMN ${compileColumn(field)}`,
       ),
-      ...indexes.map((index) => compileIndex(desired.name, index)),
+      ...indexAdditions.map((index) => compileIndex(desired.name, index)),
     ],
-    indexNames: indexes.map((index) => index.name),
+    indexNames: indexAdditions.map((index) => index.name),
   };
 }

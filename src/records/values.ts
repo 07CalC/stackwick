@@ -1,23 +1,8 @@
 import type { FieldDefinition } from "../schema/collection-definition";
+import { acceptsFieldValue } from "../schema/field-values.ts";
 
 export type StoredRecordValue = string | number | null;
 export type RecordFieldValue = [name: string, value: StoredRecordValue];
-
-function isRecordValue(
-  type: FieldDefinition["type"],
-  value: unknown,
-): value is string | number | boolean {
-  switch (type) {
-    case "text":
-      return typeof value === "string";
-    case "integer":
-      return typeof value === "number" && Number.isSafeInteger(value);
-    case "real":
-      return typeof value === "number" && Number.isFinite(value);
-    case "boolean":
-      return typeof value === "boolean";
-  }
-}
 
 function parseRecordFields(
   fields: readonly FieldDefinition[],
@@ -29,16 +14,13 @@ function parseRecordFields(
   }
   const values = new Map<string, unknown>(Object.entries(input));
   const stored: RecordFieldValue[] = [];
-  for (const { name, type, required } of fields) {
-    if (partial && !values.has(name)) continue;
-    const value = values.get(name);
+  for (const field of fields) {
+    const { name } = field;
+    const present = values.has(name);
+    if (partial && !present) continue;
+    const value = present ? values.get(name) : (field.default ?? null);
     values.delete(name);
-    if (value === undefined || value === null) {
-      if (required) return null;
-      stored.push([name, null]);
-      continue;
-    }
-    if (!isRecordValue(type, value)) return null;
+    if (!acceptsFieldValue(field, value)) return null;
     stored.push([name, typeof value === "boolean" ? Number(value) : value]);
   }
   return values.size === 0 ? stored : null;

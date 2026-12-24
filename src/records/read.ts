@@ -3,7 +3,11 @@ import type { WritableRecordCollection } from "../collections/catalog";
 import type { CollectionSchemaDatabase } from "../schema/apply-collection";
 import { currentSchemaRevisionSql } from "../schema/revision";
 import type { RecordPage } from "./pagination";
-import { projectCollectionRecord, type RecordColumns } from "./projection";
+import {
+  projectCollectionRecord,
+  publicRecordFields,
+  type RecordColumns,
+} from "./projection";
 
 type ProjectedRecord = RecordColumns & Record<string, unknown>;
 
@@ -17,15 +21,8 @@ export interface RecordList {
 
 function recordSelection(target: WritableRecordCollection) {
   const { name: table } = target;
-  const fields = target.fields.filter(({ hidden }) => !hidden);
-  const columns = [
-    "id",
-    "created_at",
-    "updated_at",
-    ...fields.map(({ name }) => name),
-  ]
-    .map((column) => `"${column}"`)
-    .join(", ");
+  const fields = publicRecordFields(target.kind, target.catalogFields);
+  const columns = fields.map(({ name }) => `"${name}"`).join(", ");
   return { table, columns, fields };
 }
 
@@ -36,6 +33,9 @@ export async function listCollectionRecords(
   { gate, filter }: RecordPolicy,
 ): Promise<RecordList | "schema_conflict" | "unauthorized"> {
   const { table, columns, fields } = recordSelection(target);
+  const order = target.catalogFields.some(({ name }) => name === "created_at")
+    ? "created_at DESC, id ASC"
+    : "id ASC";
   const revision = target.revision;
   const [state, count, records] = await db.batch([
     db
@@ -53,7 +53,7 @@ export async function listCollectionRecords(
       .prepare(`
         SELECT ${columns} FROM "${table}" AS rule_record
         WHERE ${currentSchemaRevisionSql} = ? AND (${gate.sql}) AND (${filter.sql})
-        ORDER BY created_at DESC, id ASC
+        ORDER BY ${order}
         LIMIT ? OFFSET ?
       `)
       .bind(revision, ...gate.bindings, ...filter.bindings, perPage, offset),
