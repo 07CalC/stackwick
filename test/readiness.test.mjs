@@ -71,7 +71,7 @@ test("liveness succeeds before D1 bootstrap", async (t) => {
   assert.equal(readiness.status, 503);
 });
 
-test("the Worker serves a dashboard rebuild notice without the old assets", async (t) => {
+test("the Worker serves the dashboard and its same-origin assets", async (t) => {
   const worker = await startLocalWorker();
   t.after(() => worker.dispose());
   const origin = await worker.url;
@@ -86,14 +86,19 @@ test("the Worker serves a dashboard rebuild notice without the old assets", asyn
   assert.match(dashboard.headers.get("Content-Type"), /^text\/html/);
   assert.match(
     dashboard.headers.get("Content-Security-Policy"),
-    /default-src 'none'/,
+    /connect-src 'self'/,
   );
   const html = await dashboard.text();
-  assert.match(html, /The dashboard is being rebuilt/);
-  assert.doesNotMatch(html, /<script|stylesheet/i);
-  for (const asset of ["dashboard.js", "dashboard.css"]) {
+  assert.match(html, /<title>Stackwick Dashboard<\/title>/);
+  for (const [asset, mime] of [
+    ["dashboard.js", "text/javascript"],
+    ["dashboard.css", "text/css"],
+  ]) {
+    assert.ok(html.includes(`"/_/${asset}"`));
     const response = await worker.fetch(new URL(`/_/${asset}`, origin));
-    assert.equal(response.status, 404);
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get("Content-Type")?.split(";")[0], mime);
+    assert.ok((await response.text()).length > 0);
   }
 });
 

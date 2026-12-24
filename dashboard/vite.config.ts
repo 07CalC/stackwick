@@ -6,5 +6,13 @@ export default defineConfig({
   base: "/_/",
   build: {
     outDir: "build",
+    cssCodeSplit: false,
+    rolldownOptions: {
+      output: {
+        codeSplitting: false,
+        entryFileNames: "dashboard.js",
+        assetFileNames: "dashboard[extname]",
+      },
+    },
   },
 });

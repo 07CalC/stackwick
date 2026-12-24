@@ -10,7 +10,7 @@
     "db:seed-system-rules": "node scripts/seed-system-rules.mjs",
     "format": "biome format --write .",
     "lint": "biome check .",
-    "typecheck": "tsc --noEmit",
+    "typecheck": "tsc --noEmit && tsc --noEmit -p dashboard/tsconfig.json",
     "test": "bun run build:dashboard && node --test test/*.test.mjs",
     "build:dashboard": "vite build --config dashboard/vite.config.ts",
     "build": "bun run build:dashboard && wrangler deploy --dry-run --outdir dist",
