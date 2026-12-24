@@ -21,7 +21,7 @@ Request middleware resolves the bearer token into a session context containing t
 
 The shared collection record API dispatches auth account handling to the auth module, which owns email normalization, password verification, and private credential storage. Every collection, including `__admins`, uses the same record read and write path and response projection. Changing an auth record's email or password requires a live superuser; its application fields still follow collection rules.
 
-Record listing and lookup use one read path for all collection kinds. After authorization, the catalog supplies the table and the fields eligible for the response. The query selects those fields and the built-in record columns, with the same rule predicate applied before pagination.
+Record listing and lookup use one read path for all collection kinds. The catalog supplies the table, projection, and generated timestamp fields. The rule predicate applies before pagination. The Worker injects initial field definitions at creation, and migration `0010` supplies them to the bootstrap catalog. Generated timestamps can be removed. The records module always returns the protected `id`; the auth module owns protected credential fields.
 
 Password login (`auth-with-password`), `me`, and logout use the same auth collection lookup for every account. The catalog identifies the auth table and its visible fields. The session stays scoped to that table and account. Operator authorization checks for a live session in the reserved system collection.
 
@@ -29,7 +29,7 @@ Password login (`auth-with-password`), `me`, and logout use the same auth collec
 
 The local server runs the same Worker with simulated bindings. There is no separate dev backend. The standalone backend owns schema tooling and project scripts. The CLI repo should rely on the tagged project's documented command contract, not import Worker internals or carry a second schema compiler.
 
-Deployment bootstraps the system schema before admin login exists. The schema API reads fields and indexes from `__collections` and accepts structured changes. A schema import uses the same validation and SQL compiler to translate a JSON snapshot into supported changes against the destination catalog. The CLI delegates to the backend's schema implementation. Schema writes are explicit admin operations.
+Deployment bootstraps the system schema before admin login exists. The schema API reads fields and indexes from `__collections` and accepts structured changes. Managed storage fields appear in the same catalog arrays, while application fields can be added, hidden, or removed together with dependent indexes. A schema import uses the same validation and SQL compiler to translate a JSON snapshot into supported changes against the destination catalog. The CLI delegates to the backend's schema implementation. Schema writes are explicit admin operations.
 
 The same-origin dashboard route, `/_/`, serves the React console bundled from `dashboard/` to `dashboard/build/`, with its scripts and styles routed from the same origin under a restrictive CSP. The dashboard keeps its bearer token only in React memory and calls the same HTTP API as other clients. It offers first-admin creation only through the collection record API, then signs in; it does not access D1, compile rules, or duplicate server validation and authorization. See the [dashboard design direction](dashboard-design.md).
 

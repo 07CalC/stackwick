@@ -2,7 +2,7 @@
 
 ## Collection records
 
-A collection has a name, a kind, typed field definitions, and managed indexes. The applied catalog defines the writable fields and the fields visible in record responses. Each collection maps to a D1 table.
+A collection has a name, a kind, typed field definitions, and managed indexes. Every collection catalog injects built-in `id`, `created_at`, and `updated_at` fields; auth collections also inject `email` and `password_verifier`. The applied catalog defines the writable fields and the fields visible in record responses. Each collection maps to a D1 table.
 
 | Kind | Records | API operations |
 | --- | --- | --- |
@@ -19,10 +19,10 @@ Every record route applies to every collection in the catalog, including auth co
 | `/api/collections/:collection/records/:id` | `PATCH` | Update |
 | `/api/collections/:collection/records/:id` | `DELETE` | Delete |
 
-- Validate create and update bodies against the applied collection catalog. Reject unknown fields and writes to server-managed fields. An omitted field in a `PATCH` retains its current value.
-- Use one catalog-driven response projection wherever an endpoint returns a collection record. It returns fields with `hidden: false` and the built-in `id`, `created_at`, and `updated_at` fields. A field with `hidden: true` stays in storage and outside record responses, including for superusers. System collections lock field visibility. Credential and session material stays private.
-- Record creation returns `201` with the projected record. Send a JSON object keyed by field name. Omitted nullable fields are stored as `null`. Missing required fields, type mismatches, unknown fields, and caller-assigned built-in columns yield `400`. Integer values must be safe JSON integers. Unique-index conflicts yield `409`. Auth collections accept `email` and `password` in the same object as described under Auth.
-- Bound list sizes and default to `created_at DESC, id ASC`. The `id` tie-breaker gives a deterministic order when records share a timestamp.
+- Validate create and update bodies against the applied collection catalog. Reject unknown fields and writes to server-managed fields. Managed built-in and auth storage fields stay in the catalog but are owned by the record and auth modules, not writable as application fields. An omitted field in a `PATCH` retains its current value.
+- Use one catalog-driven response projection wherever an endpoint returns a collection record. It returns `id` and present fields with `hidden: false`; auth credential storage is always private. Hidden field values stay in storage and outside record responses, including for superusers. System collections lock field visibility.
+- Record creation returns `201` with the projected record. An omitted field uses its declared default, or `null` if nullable and no default is declared. An explicit `null` is allowed only on nullable fields. Missing required values, failing checks, type mismatches, unknown fields, and caller-assigned IDs or generated fields yield `400`. Integer values must be safe JSON integers. Unique-index conflicts yield `409`. Auth collections accept `email` and `password` in the same object as described under Auth.
+- Bound list sizes and default to `created_at DESC, id ASC` when `created_at` exists, or `id ASC` otherwise.
 
 ### Create a record
 
@@ -40,7 +40,7 @@ The response is `{ page, perPage, totalItems, totalPages, items }`. `items` hold
 
 ### Update a record
 
-`PATCH /api/collections/:collection/records/:id` applies the stored `update` rule to the existing and candidate rows in the update statement. An unset rule or a system collection requires a live superuser session. Live superusers bypass application rules. Send a JSON object with at least one field and at most 8 KiB. An explicit `null` clears a nullable field. Omitted fields retain their values. A successful update sets `updated_at` and returns `200` with the projected record. Only live superusers can change an auth record's email or password; application fields follow the collection rule.
+`PATCH /api/collections/:collection/records/:id` applies the stored `update` rule to the existing and candidate rows in the update statement. An unset rule or a system collection requires a live superuser session. Live superusers bypass application rules. Send a JSON object with at least one field and at most 8 KiB. An explicit `null` clears a nullable field. Omitted writable fields retain their values. The Worker refreshes any `onCreateAndUpdate` fields and returns `200` with the projected record. Only live superusers can change an auth record's email or password; application fields follow the collection rule.
 
 Invalid bodies yield `400`. Unknown collections yield `404` for superusers and `401` for other callers. Missing records and records denied by the `update` rule both yield `404` with `record_not_found`. A unique-index conflict or overlapping schema save can yield `409` with `update_conflict`. The record is unchanged after a rejected update.
 
@@ -66,10 +66,10 @@ Invalid bodies yield `400`. Unknown collections yield `404` for superusers and `
 ## Schema ownership
 
 - `__collections` is the source of truth for the applied schema and for exports. `__migrations` records the ID and parent revision of each successful apply. Cloudflare bootstrap bookkeeping is separate.
-- The catalog stores `fields` and `indexes` as JSON arrays of structured definitions. Built-in record columns are implicit. The `indexes` array describes explicitly managed indexes. Private auth columns and session storage stay outside the record catalog.
+- The catalog stores `fields` and `indexes` as JSON arrays of structured definitions. Collection creation injects `id`, generated `created_at` and `updated_at`, and, for auth collections, `email` and `password_verifier`; migration `0010` adds these definitions to the bootstrapped catalog. The `indexes` array describes explicitly managed indexes. Session storage stays outside the record catalog, and auth credential columns are excluded from writable record fields and record responses.
 - System collection metadata is read-only for every API caller, including superusers. After migration `0008`, the database also rejects edits, deletion, or replacement of system catalog rows. Migration `0009` initializes all five `__admins` rules once; a system definition change requires a versioned migration. This does not affect operations on records inside a system collection.
 - A schema export is a versioned JSON snapshot of application collection definitions, including their kinds, fields, and indexes. System collections come from bootstrap. Records, accounts, credentials, and sessions stay in their original instance.
-- An explicit admin save or snapshot import creates or updates schema in one request. For imports, compare the snapshot against the destination catalog and derive supported operations. Preserve destination-only collections, fields, and indexes. Reject definitions that conflict with existing schema. Supported operations create a base or auth collection, add a nullable field, or add an index.
+- An explicit admin save or snapshot import creates or updates schema in one request. For imports, compare the snapshot against the destination catalog and derive supported operations. Preserve destination-only collections, fields, and indexes. Reject definitions that conflict with existing schema. Supported operations create a base or auth collection, add a nullable field, or add an index. Direct schema edits can also remove application fields and their dependent indexes.
 - Each apply has a stable ID and an expected destination revision. The Worker owns SQL and metadata writes. It validates operations and identifiers, compiles deterministic SQL, and binds values. Revalidate the expected revision **within** the atomic write. Return `409` for a stale revision or any reused apply ID. The client can refresh the catalog to check the outcome of an uncertain save.
 - DDL, catalog updates, and the migration ledger commit or roll back together. A useful revision check must actually abort the write on a mismatch. Verify failure and competing writers on real D1 before calling this safe. [Cloudflare D1 atomic batches](https://developers.cloudflare.com/d1/worker-api/d1-database/#batch)
 
@@ -81,11 +81,11 @@ Each definition includes `name`, `kind`, `fields`, `indexes`, and the boolean `i
 
 ### Export the current schema
 
-`GET /api/collections?format=snapshot` requires a live admin session and returns JSON with `version: 2` and a `collections` array. Each entry contains `name`, `kind`, `fields`, and `indexes`. Every exported field explicitly includes `hidden`. Only application collections are included, ordered by name. The snapshot is portable and contains schema definitions only. An instance with only system collections exports an empty array.
+`GET /api/collections?format=snapshot` requires a live admin session and returns JSON with `version: 1` and a `collections` array. Each entry contains `name`, `kind`, `fields`, and `indexes`. Fields include `hidden` and any configured attributes. Only application collections are included, ordered by name. An instance with only system collections exports an empty array.
 
 ### Import a schema snapshot
 
-`POST /api/collections?format=snapshot` requires a live admin session. Send an apply `id`, the destination `parentRevision`, and the exported JSON object as `snapshot`. The request body limit is 1 MiB. Version 2 supports base and auth collection definitions with a boolean `hidden` on every field. Earlier snapshot versions yield `400`.
+`POST /api/collections?format=snapshot` requires a live admin session. Send an apply `id`, the destination `parentRevision`, and the exported JSON object as `snapshot`. The request body limit is 1 MiB. Version 1 requires complete base and auth definitions, including `id`, required auth fields, and a boolean `hidden` on every field. Creating a collection through import uses the snapshot's field list exactly, including any absent timestamp fields. Other snapshot versions yield `400`.
 
 The Worker creates missing collections and adds compatible nullable fields and indexes to existing ones in one atomic save. Existing records and destination-only definitions are preserved. The response is `200` with `{ revision, applied: true }` after a write, or `{ revision, applied: false }` if the snapshot requires no changes. An unchanged import leaves the revision intact and uses no ledger entry. Invalid snapshots yield `400`. Conflicting definitions, stale revisions, and reused apply IDs yield `409`.
 
@@ -106,12 +106,27 @@ The Worker creates missing collections and adds compatible nullable fields and i
 
 Use `root` before the first runtime schema apply. A successful create returns `201` with the applied `collection` and its `revision`, which is the apply ID. Invalid definitions yield `400`. Names of collections, fields, and indexes use lowercase letters, digits, and underscores, starting with a letter. Reserved database and record names are rejected. Index names are unique within the database, and indexes can reference built-in or declared fields.
 
-Fields support `text`, `integer`, `real`, and `boolean`. Omitted `fields` or `indexes` are empty. Field flags `required` and `hidden` and index flag `unique` default to `false` on new definitions. The catalog includes the resolved flags. A legacy `public` flag yields `400`.
+Fields support `text`, `integer`, `real`, and `boolean`. Omitted `fields` or `indexes` are empty before injection. Field flags `required` and `hidden` and index flag `unique` default to `false` for application fields and indexes. A legacy `public` flag yields `400`.
 
-Use `kind: "auth"` to create an account collection. The Worker adds private `email` and `password_verifier` columns and enforces email uniqueness within the collection. Auth collections reserve the field names `email`, `password`, and `password_verifier` for account operations. Catalog and snapshot definitions contain the application fields and explicitly managed indexes.
+Application field attributes:
+
+| Attribute | Meaning |
+| --- | --- |
+| `default` | A scalar of the field's type, or `null` for a nullable field. It must pass all checks and applies only when a create request omits the field. Create rules see the resolved value. |
+| `checks.oneOf` | A nonempty array of distinct, non-null values of the field's type. |
+| `checks.min`, `checks.max` | Inclusive numeric bounds; integers require safe integer bounds. |
+| `checks.minLength`, `checks.maxLength` | Inclusive text lengths in Unicode code points. |
+| `description` | Optional text for catalog consumers. |
+| `generated` | On a `text` field, `onCreate` assigns a UTC ISO timestamp on insert; `onCreateAndUpdate` also refreshes it on update. Cannot be combined with `default` or `checks`. |
+
+Checks apply to non-null values on create and update. Defaults and checks are enforced by the Worker when converting a record request to stored values. The default `created_at` and `updated_at` fields use `onCreate` and `onCreateAndUpdate`, respectively.
+
+Use `kind: "auth"` to create an account collection. The Worker creates private `email` and `password_verifier` columns and enforces email uniqueness within the collection. Auth collections reserve the field names `email`, `password`, and `password_verifier` for account operations; base collections may use those names for ordinary application fields. Catalog and snapshot definitions contain the managed and application fields and explicitly managed indexes.
 
 ### Update a collection
 
-`PATCH /api/collections/:collection` takes an apply `id`, the current `parentRevision`, and the complete edited `fields` and `indexes` arrays. Non-system base and auth collections use this same route; auth collections keep their reserved account fields and private credential columns. Keep each existing definition, with the option to change `hidden` on an existing field. An omitted `hidden` on an existing field preserves its visibility. Visibility changes update only the catalog and schema revision. New fields must be nullable. An index can reference a field added in the same save.
+`PATCH /api/collections/:collection` takes an apply `id`, the current `parentRevision`, and the complete edited `fields` and `indexes` arrays. `id` and auth collections' `email` and `password_verifier` cannot be removed or redefined incompatibly. Existing fields may change `default`, `description`, and `hidden`; omitting `hidden` preserves it. Changing the default affects future creates only. Existing field types, nullability, checks, and generation modes cannot be changed. New fields must be nullable, with no backfill. This rule also applies to new generated fields.
 
-Success returns `200` with the updated `collection` and `revision`. An unchanged definition, a field or index removal, or an unsupported edit yields `400`. System collection definitions are read-only through this API. An unknown collection yields `404`. A stale revision, reused apply ID, or index conflict yields `409`. A failed save preserves the previous schema and records.
+Fields other than the protected ID and auth storage fields can be removed, including `created_at` and `updated_at`. Remove indexes that reference a dropped field in the same save; the Worker drops them before dropping the column. Removing an index by itself is unsupported. Rules must still compile against the resulting catalog; a save can clear or adjust a rule on the edited collection together with the field removal.
+
+Success returns `200` with the updated `collection` and `revision`. An unchanged definition, an unsupported edit, or removal of a protected field yields `400`. System collection definitions are read-only through this API. An unknown collection yields `404`. A stale revision, reused apply ID, or index conflict yields `409`. A failed save preserves the previous schema and records.
