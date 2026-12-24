@@ -10,7 +10,7 @@ The v0.1 design puts a collection API and a same-origin operator dashboard behin
 
 - **Collections.** Base collections store application data. Auth collections store accounts and support email/password login, `me`, and server-side logout. Every collection has a typed schema and, including the system `__admins` collection, is addressed through the same collection API for list, view, create, update, and delete.
 - **Administration.** Accounts in the system auth collection `__admins` have superuser access. Admins manage collection records, create accounts and other admins, and inspect and revoke sessions. Admin records use the same collection record routes and live-admin-session requirement as any other collection, with superuser invariants applied by the Worker. The dashboard uses the same API as other clients.
-- **Schema changes.** Admins can create collections, add nullable fields, and add indexes through the dashboard’s interactive schema view. Saving validates and applies the changes in one request. A JSON snapshot of the collection catalog can be exported and applied to another instance.
+- **Schema changes.** Admins can create collections, add nullable fields, and add indexes through the API. Saving validates and applies the changes in one request. A JSON snapshot of the collection catalog can be exported and applied to another instance.
 
 ## Run locally
 
@@ -26,11 +26,7 @@ bun run dev
 
 ## Operator dashboard
 
-Open [the local dashboard](http://localhost:8787/_/) after starting the Worker. A deployed instance serves the dashboard at `/_/` on its own origin. Sign in with an existing admin account. The browser holds the bearer session in memory, so a full reload requires sign-in again.
-
-The dashboard supports browsing and creating records, creating base and auth collections, editing collection fields and indexes, and importing and exporting schema snapshots. System collection schemas remain read-only.
-
-The React and TypeScript SPA lives in `dashboard/`. Vite builds its browser assets, and Wrangler packages them with the existing Worker. `bun run dev` performs the initial build. For dashboard edits during local development, run `bun run build:dashboard --watch` in another terminal.
+The operator dashboard is being rebuilt. `/_/` serves a temporary notice, and the [HTTP API](docs/contracts.md) remains available for record and schema operations. See the [dashboard design direction](docs/dashboard-design.md).
 
 ## Cloudflare deployment
 

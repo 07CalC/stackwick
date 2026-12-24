@@ -29,8 +29,8 @@ Password login (`auth-with-password`), `me`, and logout use the same auth collec
 
 The local server runs the same Worker with simulated bindings. There is no separate dev backend. The standalone backend owns schema tooling and project scripts. The CLI repo should rely on the tagged project's documented command contract, not import Worker internals or carry a second schema compiler.
 
-Deployment bootstraps the system schema before admin login exists. The dashboard reads fields and indexes from `__collections` and submits structured changes on **Save**. A schema import uses the same validation and SQL compiler to translate a JSON snapshot into supported changes against the destination catalog. The CLI delegates to the backend's schema implementation. Schema writes are explicit admin operations.
+Deployment bootstraps the system schema before admin login exists. The schema API reads fields and indexes from `__collections` and accepts structured changes. A schema import uses the same validation and SQL compiler to translate a JSON snapshot into supported changes against the destination catalog. The CLI delegates to the backend's schema implementation. Schema writes are explicit admin operations.
 
-The operator dashboard is a React and TypeScript SPA at `/_/`. Vite builds the browser bundle and Wrangler packages it with the Worker. The SPA keeps the bearer token in memory and calls the same HTTP API as other clients.
+The same-origin dashboard route, `/_/`, serves a static notice during the rebuild. The replacement will call the same HTTP API as other clients. See the [dashboard design direction](dashboard-design.md).
 
 Each apply commits the D1 schema and catalog with its bookkeeping in `__migrations`. The catalog supplies schema exports. The ledger tracks applied revisions and lets the backend reject reused apply IDs.
