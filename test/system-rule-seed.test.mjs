@@ -60,10 +60,24 @@ test("the deployment seed installs only the fixed admin rules and can be rerun",
   ]);
   await seed();
   assert.deepEqual(await read(), [admins, notes]);
-  await execute(
+  for (const sql of [
+    "UPDATE __collections SET fields = '[]' WHERE name = '__admins'",
     "UPDATE __collections SET view_rule = NULL WHERE name = '__admins'",
-  );
-  const partial = await read();
-  await assert.rejects(seed, /existing rules differ/);
-  assert.deepEqual(await read(), partial);
+    "UPDATE __collections SET is_system = 0 WHERE name = '__admins'",
+    "DELETE FROM __collections WHERE name = '__admins'",
+    "REPLACE INTO __collections (name, kind) VALUES ('__admins', 'base')",
+    "UPDATE OR REPLACE __collections SET name = '__admins' WHERE name = 'notes'",
+  ]) {
+    await assert.rejects(
+      () => execute(sql),
+      (error) => {
+        assert.match(
+          `${error.stdout}\n${error.stderr}`,
+          /System collection metadata is read-only/,
+        );
+        return true;
+      },
+    );
+  }
+  assert.deepEqual(await read(), [admins, notes]);
 });
