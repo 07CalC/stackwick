@@ -29,6 +29,12 @@ export async function bootstrapIsReady(
               WHERE json_extract(value, '$.name') = 'email'
                 AND json_type(value, '$.hidden') = 'true'
             )
+            AND EXISTS (
+              SELECT 1 FROM json_each(__collections.fields)
+              WHERE json_extract(value, '$.name') = 'password'
+                AND json_type(value, '$.checks.minLength') = 'integer'
+                AND json_type(value, '$.checks.maxLength') = 'integer'
+            )
         )
         AND EXISTS (
           SELECT 1 FROM pragma_table_info('__admins')

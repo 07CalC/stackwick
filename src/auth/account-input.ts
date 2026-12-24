@@ -35,22 +35,6 @@ function parseEmail(
   return email;
 }
 
-function parsePassword(value: unknown): string | CredentialInputError {
-  if (typeof value !== "string" || [...value].length < 15) {
-    return {
-      field: "password",
-      message: "Use a password with at least 15 characters.",
-    };
-  }
-  if (new TextEncoder().encode(value).length > 1024) {
-    return {
-      field: "password",
-      message: "Use a password with at most 1,024 UTF-8 bytes.",
-    };
-  }
-  return value;
-}
-
 export function parseCredentials(
   body: unknown,
   emailField?: FieldDefinition,
@@ -64,14 +48,17 @@ export function parseCredentials(
 
   const email = parseEmail(body.email, emailField);
   if (typeof email !== "string") return email;
-  const password = parsePassword(body.password);
-  if (typeof password !== "string") return password;
+  const { password } = body;
+  // A policy change must not invalidate an account's current password.
+  if (typeof password !== "string") {
+    return { field: "password", message: "Send a password as text." };
+  }
   return { email, password };
 }
 
 export function parseAccountCreateInput(
   body: unknown,
-  emailField: FieldDefinition | undefined,
+  fields: readonly FieldDefinition[],
 ): AccountCreateInput | null {
   if (
     typeof body !== "object" ||
@@ -81,29 +68,43 @@ export function parseAccountCreateInput(
   ) {
     return null;
   }
-  const { email, password, ...fields } = body;
-  const credentials = parseCredentials({ email, password }, emailField);
-  return "field" in credentials ? null : { credentials, fields };
+  const { email, password, ...recordFields } = body;
+  const passwordField = fields.find(({ name }) => name === "password");
+  if (!passwordField || !acceptsFieldValue(passwordField, password))
+    return null;
+  const credentials = parseCredentials(
+    { email, password },
+    fields.find(({ name }) => name === "email"),
+  );
+  return "field" in credentials ? null : { credentials, fields: recordFields };
 }
 
 export function parseAccountUpdateInput(
   body: unknown,
-  emailField: FieldDefinition | undefined,
+  fields: readonly FieldDefinition[],
 ): AccountUpdateInput | null {
   if (typeof body !== "object" || body === null || Array.isArray(body)) {
     return null;
   }
-  const { email, password, ...fields } = body as Record<string, unknown>;
+  const { email, password, ...recordFields } = body as Record<string, unknown>;
   const credentials: AccountUpdateInput["credentials"] = {};
   if (Object.hasOwn(body, "email")) {
-    const parsed = parseEmail(email, emailField);
+    const parsed = parseEmail(
+      email,
+      fields.find(({ name }) => name === "email"),
+    );
     if (typeof parsed !== "string") return null;
     credentials.email = parsed;
   }
   if (Object.hasOwn(body, "password")) {
-    const parsed = parsePassword(password);
-    if (typeof parsed !== "string") return null;
-    credentials.password = parsed;
+    const passwordField = fields.find(({ name }) => name === "password");
+    if (
+      !passwordField ||
+      typeof password !== "string" ||
+      !acceptsFieldValue(passwordField, password)
+    )
+      return null;
+    credentials.password = password;
   }
-  return { credentials, fields };
+  return { credentials, fields: recordFields };
 }

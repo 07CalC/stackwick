@@ -77,6 +77,13 @@ const authManagedFieldDefinitions: readonly FieldDefinition[] = [
     required: true,
     hidden: true,
   },
+  {
+    name: "password",
+    type: "text",
+    required: true,
+    hidden: true,
+    checks: { minLength: 6, maxLength: 256 },
+  },
 ];
 
 export function defaultCollectionFields(
@@ -268,11 +275,13 @@ function parseCatalogFields(
     if (!field || parsed.has(field.name)) return null;
     const preset = defaultsByName.get(field.name);
     if (preset) {
+      const password = isPasswordInputField(kind, field.name);
       if (
         field.type !== preset.type ||
         field.required !== preset.required ||
         field.default !== undefined ||
         (field.checks !== undefined &&
+          !password &&
           !(kind === "auth" && field.name === "email")) ||
         (field.generated !== undefined && field.generated !== preset.generated)
       ) {
@@ -281,6 +290,19 @@ function parseCatalogFields(
       if (!Object.hasOwn(definition as object, "hidden"))
         field.hidden = preset.hidden;
       if (preset.generated !== undefined) field.generated = preset.generated;
+      if (password) {
+        if (!exactFields && field.checks === undefined)
+          field.checks = preset.checks;
+        const { minLength, maxLength, oneOf } = field.checks ?? {};
+        if (
+          !field.hidden ||
+          minLength === undefined ||
+          minLength < 1 ||
+          maxLength === undefined ||
+          oneOf !== undefined
+        )
+          return null;
+      }
     } else if (isPrivateAuthField(kind, field.name)) {
       return null;
     }
@@ -312,6 +334,13 @@ export function isPrivateAuthField(
   name: string,
 ) {
   return kind === "auth" && reservedAuthFields.has(name);
+}
+
+function isPasswordInputField(
+  kind: CollectionDefinition["kind"],
+  name: string,
+) {
+  return kind === "auth" && name === "password";
 }
 
 function parseIndex(
@@ -373,6 +402,7 @@ export function parseCollectionDefinition(
   const parsedFields = parseCatalogFields(kind, fields, exactFields);
   if (!parsedFields) return null;
   const fieldNames = new Set(parsedFields.map(({ name }) => name));
+  if (kind === "auth") fieldNames.delete("password");
 
   const objectNames = new Set([name]);
   const parsedIndexes: IndexDefinition[] = [];
@@ -463,9 +493,10 @@ function compileTableColumn(
 }
 
 export function compileCollection(collection: CollectionSchema): string[] {
-  const columns = collection.fields.map((field) =>
-    compileTableColumn(collection.kind, field),
-  );
+  // The password definition governs input; only its verifier has a column.
+  const columns = collection.fields
+    .filter(({ name }) => !isPasswordInputField(collection.kind, name))
+    .map((field) => compileTableColumn(collection.kind, field));
   return [
     `CREATE TABLE "${collection.name}" (${columns.join(", ")}) STRICT`,
     ...collection.indexes.map((index) => compileIndex(collection.name, index)),
@@ -527,7 +558,8 @@ export function compileCollectionUpdate(
       previous.type !== field.type ||
       previous.required !== field.required ||
       previous.generated !== field.generated ||
-      JSON.stringify(previous.checks) !== JSON.stringify(field.checks) ||
+      (!isPasswordInputField(desired.kind, field.name) &&
+        JSON.stringify(previous.checks) !== JSON.stringify(field.checks)) ||
       (preserveUnmentioned &&
         JSON.stringify(previous) !== JSON.stringify(field))
     ) {

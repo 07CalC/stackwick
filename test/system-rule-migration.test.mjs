@@ -70,6 +70,13 @@ test("migrations install only the fixed admin rules and preserve system protecti
         hidden: false,
         checks: { maxLength: 120 },
       },
+      {
+        name: "password",
+        type: "text",
+        required: true,
+        hidden: true,
+        checks: { minLength: 6, maxLength: 256 },
+      },
     ],
   );
   await execute(

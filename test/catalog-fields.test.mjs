@@ -61,11 +61,56 @@ const baseFields = [
   },
 ];
 
+const passwordField = {
+  name: "password",
+  type: "text",
+  required: true,
+  hidden: true,
+  checks: { minLength: 6, maxLength: 256 },
+};
 const authFields = [
   ...baseFields,
   { name: "email", type: "text", required: true, hidden: true },
   { name: "password_verifier", type: "text", required: true, hidden: true },
+  passwordField,
 ];
+
+test("password checks describe auth input without creating an indexable column", () => {
+  const request = {
+    id: "create-members",
+    parentRevision: "root",
+    name: "members",
+    kind: "auth",
+    fields: [{ ...passwordField, checks: { minLength: 10, maxLength: 40 } }],
+  };
+  const collection = parseCollectionCreate(request);
+  assert.deepEqual(
+    collection?.fields.find(({ name }) => name === "password")?.checks,
+    {
+      minLength: 10,
+      maxLength: 40,
+    },
+  );
+  assert.equal(
+    parseCollectionCreate({
+      ...request,
+      indexes: [{ name: "idx_members_password", fields: ["password"] }],
+    }),
+    null,
+  );
+  assert.equal(
+    parseCollectionCreate({
+      ...request,
+      fields: [
+        {
+          ...passwordField,
+          checks: { ...passwordField.checks, oneOf: ["invalid"] },
+        },
+      ],
+    }),
+    null,
+  );
+});
 
 test("collection fields include built-in and auth-managed columns at creation", () => {
   const base = parseCollectionCreate({
@@ -125,7 +170,7 @@ test("updates reject removing protected fields and drop ordinary fields", () => 
   });
   assert.ok(current);
 
-  for (const missing of ["id", "email", "password_verifier"]) {
+  for (const missing of ["id", "email", "password_verifier", "password"]) {
     const fields = current.fields.filter((field) => field.name !== missing);
     assert.equal(
       parseCollectionUpdate(
@@ -165,6 +210,7 @@ test("updates reject removing protected fields and drop ordinary fields", () => 
       "updated_at",
       "email",
       "password_verifier",
+      "password",
       "display_name",
     ],
   );
@@ -223,6 +269,7 @@ test("base collections can use auth-like field names and creation validates mana
     ...baseFields.slice(1),
     { name: "email", type: "text", required: true, hidden: false },
     { name: "password_verifier", type: "text", required: true, hidden: true },
+    passwordField,
     { name: "display_name", type: "text", required: false, hidden: false },
   ]);
 });

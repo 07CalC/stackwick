@@ -75,13 +75,21 @@ const builtInCatalogFields = [
     generated: "onCreateAndUpdate",
   },
 ];
-const authCatalogFields = [
+const passwordField = {
+  name: "password",
+  type: "text",
+  required: true,
+  hidden: true,
+  checks: { minLength: 6, maxLength: 256 },
+};
+const authStorageFields = [
   ...builtInCatalogFields,
   { name: "email", type: "text", required: true, hidden: true },
   { name: "password_verifier", type: "text", required: true, hidden: true },
 ];
+const authCatalogFields = [...authStorageFields, passwordField];
 const adminCatalogFields = [
-  ...authCatalogFields.map((field) =>
+  ...authStorageFields.map((field) =>
     field.name === "email" ? { ...field, checks: { maxLength: 254 } } : field,
   ),
   {
@@ -91,6 +99,7 @@ const adminCatalogFields = [
     hidden: false,
     checks: { maxLength: 120 },
   },
+  passwordField,
 ];
 
 test("liveness succeeds before D1 bootstrap", async (t) => {
@@ -396,7 +405,7 @@ test("the first admin can be created while __admins is empty and the last admin 
   const worker = await startLocalWorker(persist);
   t.after(() => worker.dispose());
   const origin = await worker.url;
-  const firstPassword = randomBytes(24).toString("base64url");
+  const firstPassword = `${"🙂".repeat(224)}${randomBytes(24).toString("base64url")}`;
   const secondPassword = randomBytes(24).toString("base64url");
   const post = (path, body, token, method = "POST") =>
     worker.fetch(new URL(path, origin), {
@@ -490,13 +499,22 @@ test("the first admin can be created while __admins is empty and the last admin 
     {
       name: "界".repeat(120),
       email: "second@example.test",
-      password: secondPassword,
+      password: secondPassword.slice(0, 6),
     },
     token,
   );
   assert.equal(second.status, 201);
   const secondRecord = await second.json();
   assert.equal(secondRecord.name, "界".repeat(120));
+  assert.equal(
+    (
+      await post("/api/collections/__admins/auth-with-password", {
+        email: "second@example.test",
+        password: secondPassword.slice(0, 6),
+      })
+    ).status,
+    200,
+  );
   const invalidRename = await post(
     `/api/collections/__admins/records/${secondRecord.id}`,
     { name: "界".repeat(121) },
@@ -803,7 +821,15 @@ test("an admin can create a collection with one atomic schema save", async (t) =
     const [adminSchema] = initialCatalog.collections;
     assert.deepEqual(
       adminSchema.fields.map(({ name }) => name),
-      ["id", "created_at", "updated_at", "email", "password_verifier", "name"],
+      [
+        "id",
+        "created_at",
+        "updated_at",
+        "email",
+        "password_verifier",
+        "name",
+        "password",
+      ],
     );
     assert.deepEqual(adminSchema.indexes, []);
     assert.deepEqual(await (await get(`${path}/__admins`)).json(), {
@@ -1337,6 +1363,38 @@ test("an admin can provision accounts in ordinary auth collections", async (t) =
     const account = await post("/members/records", input, token);
     assert.equal(account.status, 201);
     const member = await account.json();
+    const membersPath = "/api/collections/members";
+    const adminHeaders = { Authorization: `Bearer ${token}` };
+    const catalog = await worker.fetch(new URL(membersPath, origin), {
+      headers: adminHeaders,
+    });
+    assert.equal(catalog.status, 200);
+    const definition = await catalog.json();
+    const policyChange = await worker.fetch(new URL(membersPath, origin), {
+      method: "PATCH",
+      headers: { ...adminHeaders, "Content-Type": "application/json" },
+      body: JSON.stringify({
+        id: "change-members-password-policy",
+        parentRevision: definition.revision,
+        fields: definition.collection.fields.map((field) =>
+          field.name === "password"
+            ? { ...field, checks: { minLength: 12, maxLength: 24 } }
+            : field,
+        ),
+        indexes: definition.collection.indexes,
+      }),
+    });
+    assert.equal(policyChange.status, 200);
+    parentRevision = (await policyChange.json()).revision;
+    const invalidNewPassword = await post(
+      "/members/records",
+      { ...input, password: "a".repeat(25) },
+      token,
+    );
+    assert.equal(invalidNewPassword.status, 400);
+    assert.deepEqual(await invalidNewPassword.json(), {
+      error: "invalid_credentials",
+    });
     const longEmail = "longer-member@example.test";
     const invalidEmail = await post(
       "/members/records",
@@ -1375,7 +1433,7 @@ test("an admin can provision accounts in ordinary auth collections", async (t) =
       (
         await post(
           "/members/records",
-          { ...input, email: "member@example.test" },
+          { ...input, email: "member@example.test", password: "a".repeat(12) },
           token,
         )
       ).status,
@@ -1474,7 +1532,7 @@ test("an admin can provision accounts in ordinary auth collections", async (t) =
           error: "invalid_credentials",
         });
         assert.equal((await signIn("missing", password)).status, 404);
-        assert.equal((await signIn("members", "short")).status, 400);
+        assert.equal((await signIn("members", "short")).status, 401);
       },
     );
 
@@ -1867,7 +1925,7 @@ test("a schema save adds fields and indexes without changing existing records", 
       ).status,
       400,
     );
-    for (const removed of ["id", "email", "password_verifier"]) {
+    for (const removed of ["id", "email", "password_verifier", "password"]) {
       assert.equal(
         (
           await patchMembers({
@@ -2238,6 +2296,7 @@ test("managed catalog fields protect storage columns and drop removed applicatio
       "id",
       "email",
       "password_verifier",
+      "password",
     ].entries()) {
       const response = await send(
         "PATCH",

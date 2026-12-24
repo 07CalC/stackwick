@@ -158,6 +158,13 @@ test("schema updates derive only compatible additions from the full definition",
       required: true,
       hidden: true,
     },
+    {
+      name: "password",
+      type: "text",
+      required: true,
+      hidden: true,
+      checks: { minLength: 6, maxLength: 256 },
+    },
   ];
   const displayName = { name: "display_name", type: "text" };
   const authUpdate = parseCollectionUpdate(
