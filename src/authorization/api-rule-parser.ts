@@ -1,0 +1,173 @@
+import { ApiRuleError, apiRuleLimits, lexApiRule } from "./api-rule-lexer.ts";
+
+export type Comparison = "=" | "!=" | "<" | "<=" | ">" | ">=";
+type RuleNode =
+  | { kind: "literal"; value: string | number | boolean | null }
+  | { kind: "reference"; scope: string; field: string }
+  | { kind: "not"; operand: RuleExpression }
+  | { kind: "null_test"; operand: RuleExpression; negated: boolean }
+  | {
+      kind: "binary";
+      operator: Comparison | "&&" | "||";
+      left: RuleExpression;
+      right: RuleExpression;
+    }
+  | { kind: "exists"; collection: string; predicate: RuleExpression }
+  | { kind: "empty"; collection: string };
+
+export type RuleExpression = RuleNode & { offset: number };
+
+export function parseApiRule(source: string): RuleExpression {
+  const tokens = lexApiRule(source);
+  let index = 0;
+  const peek = () => tokens[index];
+
+  function accept(kind: "word" | "symbol", value: string) {
+    const token = peek();
+    if (token.kind !== kind || token.value !== value) return undefined;
+    index++;
+    return token;
+  }
+
+  function expect(kind: "word" | "symbol", value: string): void {
+    if (!accept(kind, value)) {
+      throw new ApiRuleError("parse", peek().offset, `Expected '${value}'`);
+    }
+  }
+
+  function word() {
+    const token = peek();
+    if (token.kind !== "word") {
+      throw new ApiRuleError("parse", token.offset, "Expected a name");
+    }
+    index++;
+    return token.value;
+  }
+
+  function primary(depth: number): RuleExpression {
+    const token = peek();
+    const { offset } = token;
+    if (accept("symbol", "(")) {
+      const expression = disjunction(depth + 1);
+      expect("symbol", ")");
+      return expression;
+    }
+    if (token.kind === "string" || token.kind === "number") {
+      index++;
+      return { kind: "literal", value: token.value, offset };
+    }
+    if (accept("symbol", "@")) {
+      const scope = `@${word()}`;
+      expect("symbol", ".");
+      return { kind: "reference", scope, field: word(), offset };
+    }
+    const name = word();
+    // Keywords can still be catalog names when followed by a dot.
+    if (accept("symbol", ".")) {
+      return { kind: "reference", scope: name, field: word(), offset };
+    }
+    if (name === "true" || name === "false" || name === "null") {
+      return {
+        kind: "literal",
+        value: name === "null" ? null : name === "true",
+        offset,
+      };
+    }
+    if (name === "exists" || name === "empty") {
+      expect("symbol", "(");
+      const collection = word();
+      if (name === "empty") {
+        expect("symbol", ")");
+        return { kind: "empty", collection, offset };
+      }
+      expect("symbol", ",");
+      const predicate = disjunction(depth + 1);
+      expect("symbol", ")");
+      return { kind: "exists", collection, predicate, offset };
+    }
+    throw new ApiRuleError(
+      "parse",
+      offset,
+      "Expected a literal, reference, or lookup",
+    );
+  }
+
+  function negation(depth: number): RuleExpression {
+    if (depth > apiRuleLimits.nesting) {
+      throw new ApiRuleError(
+        "parse",
+        peek().offset,
+        "Rule is nested too deeply",
+      );
+    }
+    const not = accept("symbol", "!");
+    if (not)
+      return { kind: "not", operand: negation(depth + 1), offset: not.offset };
+    const left = primary(depth);
+    const token = peek();
+    if (token.kind === "symbol") {
+      switch (token.value) {
+        case "=":
+        case "!=":
+        case "<":
+        case "<=":
+        case ">":
+        case ">=":
+          index++;
+          return {
+            kind: "binary",
+            operator: token.value,
+            left,
+            right: primary(depth),
+            offset: token.offset,
+          };
+      }
+    }
+    if (accept("word", "is")) {
+      const negated = accept("word", "not") !== undefined;
+      expect("word", "null");
+      return {
+        kind: "null_test",
+        operand: left,
+        negated,
+        offset: token.offset,
+      };
+    }
+    return left;
+  }
+
+  function chain(
+    operator: "&&" | "||",
+    operand: () => RuleExpression,
+  ): RuleExpression {
+    let left = operand();
+    for (
+      let token = accept("symbol", operator);
+      token;
+      token = accept("symbol", operator)
+    ) {
+      left = {
+        kind: "binary",
+        operator,
+        left,
+        right: operand(),
+        offset: token.offset,
+      };
+    }
+    return left;
+  }
+
+  function disjunction(depth: number): RuleExpression {
+    return chain("||", () => chain("&&", () => negation(depth)));
+  }
+
+  const expression = disjunction(0);
+  if (peek().kind !== "end") {
+    throw new ApiRuleError(
+      "parse",
+      peek().offset,
+      "Unexpected token after expression",
+    );
+  }
+  return expression;
+}

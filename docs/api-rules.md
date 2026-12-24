@@ -59,10 +59,14 @@ The built-in `__admins.create` policy grants access to a live admin or permits f
 
 ## Compilation and execution
 
+The standalone compiler is `compileApiRule(source, context)` in `src/authorization/api-rule-compiler.ts`. It takes no database or session input. Diagnostics identify the lex, parse, or compile phase and give a zero-based UTF-16 source offset. V1 limits source to 4,096 UTF-16 code units, 256 tokens, 24 levels of nesting, and 32 SQL bindings. Numeric literals must be finite, with integer values in the JavaScript safe-integer range. String literals reject unpaired surrogates.
+
 1. Parse source into an AST with source locations. Bound source size, nesting, and expression complexity before emitting SQL.
 2. Resolve identifiers and type-check against the target operation and the proposed catalog, including changes from the same schema save. Report invalid references or types with source locations.
 3. Emit a parameterized SQL predicate, an ordered binding plan for literals and runtime values, and collection and field dependencies. SQL identifiers come from validated catalog metadata. The compiler controls the SQL structure.
 4. Store source, compiler version, and the generated predicate and binding plan per operation in the collection catalog. Commit rules and schema changes under the same revision. A save that invalidates a rule dependency must update the affected rule in the same save or fail.
+
+The generated predicate uses the query aliases `rule_record` and `rule_new` for stored and candidate rows when referenced. The caller supplies these row scopes and binds auth slots using the live caller, not request body data. Bindings and dependencies are emitted in traversal order; repeated dependencies are recorded once.
 
 Snapshots carry language version and rule source. Imports recompile against the destination catalog; clients cannot submit compiled SQL. A snapshot with no rules preserves existing destination policies and defaults new collections to admin-only. Unsupported compiled versions fail closed and can be regenerated from source by an explicit migration.
 

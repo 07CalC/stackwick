@@ -1,0 +1,251 @@
+import {
+  type CollectionDefinition,
+  type FieldDefinition,
+  isCatalogTableName,
+} from "../schema/collection-definition.ts";
+import { ApiRuleError, apiRuleLimits } from "./api-rule-lexer.ts";
+import { parseApiRule, type RuleExpression } from "./api-rule-parser.ts";
+import type { RecordOperation } from "./record-rules";
+
+type Scalar = FieldDefinition["type"] | "null";
+type CatalogEntry = Pick<CollectionDefinition, "name" | "kind"> & {
+  readonly isSystem: boolean;
+  readonly fields: readonly FieldDefinition[];
+};
+type AuthField = "id" | "collection" | "is_admin";
+type Binding =
+  | { kind: "literal"; value: string | number | null }
+  | { kind: "auth"; field: AuthField };
+type Dependency =
+  | { collection: string }
+  | { collection: string; field: string; visible: boolean };
+
+export interface ApiRuleCompileContext {
+  operation: RecordOperation;
+  collection: string;
+  catalog: readonly CatalogEntry[];
+}
+
+export interface CompiledApiRule {
+  compilerVersion: 1;
+  sql: string;
+  bindings: readonly Binding[];
+  dependencies: readonly Dependency[];
+}
+
+const authTypes = {
+  id: "text",
+  collection: "text",
+  is_admin: "boolean",
+} as const;
+const builtinFields = new Set(["id", "created_at", "updated_at"]);
+const privateAuthFields = new Set(["email", "password", "password_verifier"]);
+const numeric = (type: Scalar) => type === "integer" || type === "real";
+const identifier = /^[a-z][a-z0-9_]*$/;
+
+function reject(offset: number, message: string): never {
+  throw new ApiRuleError("compile", offset, message);
+}
+
+/** The surrounding query supplies rule_record and/or rule_new when used. */
+export function compileApiRule(
+  source: string,
+  context: ApiRuleCompileContext,
+): CompiledApiRule {
+  return compile(source, context, false);
+}
+
+/** The caller must enforce the setup secret before evaluating this predicate. */
+export function compileFirstAdminCreateRule(
+  catalog: readonly CatalogEntry[],
+): CompiledApiRule {
+  return compile(
+    "empty(__admins)",
+    { operation: "create", collection: "__admins", catalog },
+    true,
+  );
+}
+
+function compile(
+  source: string,
+  context: ApiRuleCompileContext,
+  allowEmpty: boolean,
+): CompiledApiRule {
+  const expression = parseApiRule(source);
+  const { operation, catalog } = context;
+  const selected = catalog.find(({ name }) => name === context.collection);
+  if (!selected || !isCatalogTableName(selected.name, selected.isSystem)) {
+    reject(0, "Target collection is not in the catalog");
+  }
+  const target: CatalogEntry = selected;
+  const bindings: Binding[] = [];
+  const dependencies = new Map<string, Dependency>();
+
+  function bind(binding: Binding, offset: number): string {
+    if (bindings.length === apiRuleLimits.bindings)
+      reject(offset, "Rule has too many bindings");
+    bindings.push(binding);
+    return "?";
+  }
+
+  function fieldReference(
+    entry: CatalogEntry,
+    field: string,
+    alias: string,
+    visible: boolean,
+    offset: number,
+  ): SqlExpression {
+    const definition = entry.fields.find(({ name }) => name === field);
+    const type = builtinFields.has(field) ? "text" : definition?.type;
+    if (
+      !type ||
+      !identifier.test(field) ||
+      (entry.kind === "auth" && privateAuthFields.has(field))
+    ) {
+      reject(offset, `Unknown or private field '${field}'`);
+    }
+    if (visible && !builtinFields.has(field) && definition?.hidden !== false) {
+      reject(offset, `Lookup field '${field}' is hidden`);
+    }
+    const key = `${entry.name}.${field}`;
+    const previous = dependencies.get(key);
+    dependencies.set(key, {
+      collection: entry.name,
+      field,
+      visible:
+        visible || !!(previous && "visible" in previous && previous.visible),
+    });
+    return { type, sql: `"${alias}"."${field}"` };
+  }
+
+  type SqlExpression = { type: Scalar; sql: string };
+
+  function predicate(node: RuleExpression, lookup?: CatalogEntry): string {
+    const value = emit(node, lookup);
+    if (value.type !== "boolean")
+      reject(node.offset, "Expected a boolean expression");
+    return value.sql;
+  }
+
+  function emit(node: RuleExpression, lookup?: CatalogEntry): SqlExpression {
+    switch (node.kind) {
+      case "literal": {
+        const { value } = node;
+        if (value === null)
+          return {
+            type: "null",
+            sql: bind({ kind: "literal", value }, node.offset),
+          };
+        if (typeof value === "boolean")
+          return {
+            type: "boolean",
+            sql: bind({ kind: "literal", value: Number(value) }, node.offset),
+          };
+        const type =
+          typeof value === "string"
+            ? "text"
+            : Number.isInteger(value)
+              ? "integer"
+              : "real";
+        return { type, sql: bind({ kind: "literal", value }, node.offset) };
+      }
+      case "reference": {
+        const { scope, field, offset } = node;
+        if (scope === "@auth") {
+          if (!Object.hasOwn(authTypes, field))
+            reject(offset, `Unknown auth field '${field}'`);
+          const authField = field as AuthField;
+          return {
+            type: authTypes[authField],
+            sql: bind({ kind: "auth", field: authField }, offset),
+          };
+        }
+        if (scope === "@record" && operation !== "create") {
+          return fieldReference(target, field, "rule_record", false, offset);
+        }
+        if (
+          scope === "@new" &&
+          (operation === "create" || operation === "update")
+        ) {
+          return fieldReference(target, field, "rule_new", false, offset);
+        }
+        if (lookup && scope === lookup.name) {
+          return fieldReference(lookup, field, "rule_lookup", true, offset);
+        }
+        return reject(offset, `Scope '${scope}' is not available here`);
+      }
+      case "not":
+        return {
+          type: "boolean",
+          sql: `(NOT ${predicate(node.operand, lookup)})`,
+        };
+      case "null_test":
+        return {
+          type: "boolean",
+          sql: `(${emit(node.operand, lookup).sql} IS ${node.negated ? "NOT " : ""}NULL)`,
+        };
+      case "binary": {
+        const { operator, left, right, offset } = node;
+        if (operator === "&&" || operator === "||") {
+          const sql = `(${predicate(left, lookup)} ${operator === "&&" ? "AND" : "OR"} ${predicate(right, lookup)})`;
+          return { type: "boolean", sql };
+        }
+        const a = emit(left, lookup);
+        const b = emit(right, lookup);
+        if (a.type === "null" || b.type === "null")
+          reject(offset, "Use 'is null' or 'is not null'");
+        const bothNumeric = numeric(a.type) && numeric(b.type);
+        const equality = operator === "=" || operator === "!=";
+        if (!bothNumeric && (!equality || a.type !== b.type))
+          reject(offset, "Incompatible comparison types");
+        const collation = a.type === "text" ? " COLLATE BINARY" : "";
+        return {
+          type: "boolean",
+          sql: `(${a.sql}${collation} ${operator} ${b.sql})`,
+        };
+      }
+      case "exists": {
+        if (lookup) reject(node.offset, "Nested lookups are not supported");
+        const entry = catalog.find(({ name }) => name === node.collection);
+        if (
+          !entry ||
+          entry.isSystem ||
+          !isCatalogTableName(entry.name, false)
+        ) {
+          reject(node.offset, "Lookup requires an application collection");
+        }
+        dependencies.set(entry.name, { collection: entry.name });
+        const where = predicate(node.predicate, entry);
+        return {
+          type: "boolean",
+          sql: `(EXISTS (SELECT 1 FROM "${entry.name}" AS "rule_lookup" WHERE ${where}))`,
+        };
+      }
+      case "empty":
+        if (
+          !allowEmpty ||
+          node.collection !== "__admins" ||
+          !target.isSystem ||
+          target.kind !== "auth"
+        ) {
+          reject(
+            node.offset,
+            "The empty helper is reserved for first-admin setup",
+          );
+        }
+        dependencies.set("__admins", { collection: "__admins" });
+        return {
+          type: "boolean",
+          sql: '(NOT EXISTS (SELECT 1 FROM "__admins"))',
+        };
+    }
+  }
+
+  const sql = predicate(expression);
+  return {
+    compilerVersion: 1,
+    sql,
+    bindings,
+    dependencies: [...dependencies.values()],
+  };
+}
