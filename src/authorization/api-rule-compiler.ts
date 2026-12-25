@@ -76,7 +76,10 @@ export function compileApiRule(
     offset: number,
   ): SqlExpression {
     const definition = entry.fields.find(({ name }) => name === field);
-    const type = field === "id" ? "text" : definition?.type;
+    const type =
+      field === "id" || definition?.type === "relation"
+        ? "text"
+        : definition?.type;
     if (
       !type ||
       !identifier.test(field) ||

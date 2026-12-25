@@ -18,11 +18,11 @@ const scalarTypes = {
   integer: "INTEGER",
   real: "REAL",
   boolean: "INTEGER",
+  relation: "TEXT",
 } as const;
 
-export interface FieldDefinition {
+interface FieldAttributes {
   name: string;
-  type: FieldType;
   required: boolean;
   hidden: boolean;
   default?: FieldValue;
@@ -30,6 +30,12 @@ export interface FieldDefinition {
   description?: string;
   generated?: "onCreate" | "onCreateAndUpdate";
 }
+
+export type FieldDefinition = FieldAttributes &
+  (
+    | { type: Exclude<FieldType, "relation">; target?: never }
+    | { type: "relation"; target: string }
+  );
 
 interface IndexDefinition {
   name: string;
@@ -224,6 +230,7 @@ function parseField(input: unknown): FieldDefinition | null {
       "checks",
       "description",
       "generated",
+      "target",
     ])
   )
     return null;
@@ -234,6 +241,7 @@ function parseField(input: unknown): FieldDefinition | null {
     hidden = false,
     description,
     generated,
+    target,
   } = input;
   if (
     !isSchemaName(name) ||
@@ -252,9 +260,27 @@ function parseField(input: unknown): FieldDefinition | null {
   ) {
     return null;
   }
+  if (type === "relation") {
+    if (
+      !isSchemaName(target) ||
+      Object.hasOwn(input, "default") ||
+      Object.hasOwn(input, "checks") ||
+      generated !== undefined
+    )
+      return null;
+    return {
+      name,
+      type,
+      required,
+      hidden,
+      target,
+      ...(description !== undefined && { description }),
+    };
+  }
+  if (Object.hasOwn(input, "target")) return null;
   const field: FieldDefinition = {
     name,
-    type: type as FieldType,
+    type: type as Exclude<FieldType, "relation">,
     required,
     hidden,
   };
@@ -627,7 +653,11 @@ function compileColumn(field: FieldDefinition): string {
   const name = `"${field.name}"`;
   const required = field.required ? " NOT NULL" : "";
   const check = field.type === "boolean" ? ` CHECK (${name} IN (0, 1))` : "";
-  return `${name} ${scalarTypes[field.type]}${required}${check}`;
+  const reference =
+    field.type === "relation"
+      ? ` REFERENCES "${field.target}" ("id") ON DELETE RESTRICT`
+      : "";
+  return `${name} ${scalarTypes[field.type]}${required}${check}${reference}`;
 }
 
 function compileIndex(collection: string, index: IndexDefinition): string {
@@ -708,6 +738,7 @@ export function compileCollectionUpdate(
     }
     if (
       previous.type !== field.type ||
+      previous.target !== field.target ||
       previous.required !== field.required ||
       previous.generated !== field.generated ||
       (!isPasswordInputField(desired.kind, field.name) &&

@@ -99,6 +99,10 @@ collectionRoutes.post(
         }
         if (result.status === "unauthorized")
           return apiError(context, "unauthorized");
+        if (result.status === "invalid_relation")
+          return apiError(context, "invalid_snapshot", {
+            details: result.issues,
+          });
         return apiError(context, "schema_conflict");
       }
 
@@ -113,6 +117,10 @@ collectionRoutes.post(
       );
       if (result === "conflict") return apiError(context, "schema_conflict");
       if (result === "unauthorized") return apiError(context, "unauthorized");
+      if (typeof result === "object")
+        return apiError(context, "invalid_collection", {
+          details: result.issues,
+        });
       const { id, parentRevision: _parentRevision, ...definition } = collection;
       return apiSuccess(context, { collection: definition, revision: id }, 201);
     } catch {
@@ -173,6 +181,10 @@ collectionRoutes.patch("/:collection", limitCreateBody, async (context) => {
       case "invalid_rule":
         return apiError(context, "invalid_rule", {
           offset: result.issues[0]?.offset,
+          details: result.issues,
+        });
+      case "invalid_relation":
+        return apiError(context, "invalid_collection", {
           details: result.issues,
         });
       case "missing":

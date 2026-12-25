@@ -33,6 +33,10 @@ const errors = {
     "The request conflicts with the current schema. Refresh the catalog and review the request.",
   ],
   last_admin: [409, "Create another admin before deleting the last admin."],
+  relation_conflict: [
+    409,
+    "This record cannot be deleted while other records reference it.",
+  ],
   payload_too_large: [413, "The request body exceeds the size limit."],
   internal_error: [500, "The request could not be completed."],
   not_ready: [503, "The database is not ready."],

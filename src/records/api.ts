@@ -42,6 +42,7 @@ export type RecordApiError =
   | "update_conflict"
   | "schema_conflict"
   | "last_admin"
+  | "relation_conflict"
   | "unauthorized";
 
 export type RecordApiResult<T> =
@@ -93,9 +94,21 @@ export async function createCollectionRecord(
         input.invalidCredentials ? "invalid_credentials" : "invalid_record",
         input.issues,
       );
-    result = await createAuthAccount(request.db, target, input.value, rule);
+    result = await createAuthAccount(
+      request.db,
+      target,
+      input.value,
+      rule,
+      request.session,
+    );
   } else {
-    result = await createBaseRecord(request.db, target, body, rule);
+    result = await createBaseRecord(
+      request.db,
+      target,
+      body,
+      rule,
+      request.session,
+    );
   }
   switch (result.status) {
     case "created":
@@ -182,9 +195,23 @@ export async function updateCollectionRecord(
       target.fields,
     );
     if (input.issues) return failure("invalid_record", input.issues);
-    result = await updateAuthAccount(request.db, target, id, input.value, rule);
+    result = await updateAuthAccount(
+      request.db,
+      target,
+      id,
+      input.value,
+      rule,
+      request.session,
+    );
   } else {
-    result = await updateBaseRecord(request.db, target, id, body, rule);
+    result = await updateBaseRecord(
+      request.db,
+      target,
+      id,
+      body,
+      rule,
+      request.session,
+    );
   }
   switch (result.status) {
     case "updated":
@@ -233,6 +260,8 @@ export async function deleteCollectionRecord(
       return failure("schema_conflict");
     case "last_admin":
       return failure("last_admin");
+    case "relation_conflict":
+      return failure("relation_conflict");
     case "unauthorized":
       return failure("unauthorized");
   }

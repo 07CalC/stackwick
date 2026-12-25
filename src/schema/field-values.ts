@@ -1,4 +1,4 @@
-export type FieldType = "text" | "integer" | "real" | "boolean";
+export type FieldType = "text" | "integer" | "real" | "boolean" | "relation";
 type NonNullScalar = string | number | boolean;
 export type FieldValue = NonNullScalar | null;
 
@@ -17,6 +17,8 @@ export function isFieldScalar(
   switch (type) {
     case "text":
       return typeof value === "string";
+    case "relation":
+      return typeof value === "string" && value.length > 0;
     case "integer":
       return typeof value === "number" && Number.isSafeInteger(value);
     case "real":
@@ -47,6 +49,7 @@ export function checkFieldValue(
       integer: "a safe integer",
       real: "a finite number",
       boolean: "true or false",
+      relation: "a non-empty record ID",
     }[field.type];
     return [{ code: "invalid_type", message: `${label} must be ${expected}.` }];
   }

@@ -2538,6 +2538,291 @@ test("managed catalog fields protect storage columns and drop removed applicatio
   ]);
 });
 
+test("single-record relations preserve target access and restrict deletion", async (t) => {
+  const persist = await mkdtemp(join(tmpdir(), "stackwick-relations-"));
+  t.after(() => rm(persist, { recursive: true, force: true }));
+  await applyLocalMigrations(persist);
+  const credentials = {
+    email: "relations@example.test",
+    password: randomBytes(18).toString("base64url"),
+  };
+  await seedAdmin(persist, { ...credentials, name: "Relation Admin" });
+  const worker = await startLocalWorker(persist);
+  t.after(() => worker.dispose());
+  const origin = await worker.url;
+  const send = (method, path, body, token) =>
+    worker.fetch(new URL(`/api/collections${path}`, origin), {
+      method,
+      headers: {
+        ...(body !== undefined ? { "Content-Type": "application/json" } : {}),
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    });
+  const login = await send("POST", "/__admins/auth-with-password", credentials);
+  assert.equal(login.status, 200);
+  const { token } = await login.json();
+
+  const definition = {
+    id: "create-posts",
+    parentRevision: "root",
+    name: "posts",
+    kind: "base",
+    fields: [
+      { name: "title", type: "text" },
+      { name: "author", type: "relation", target: "members" },
+    ],
+    indexes: [{ name: "idx_posts_author", fields: ["author"] }],
+  };
+  const missing = await send("POST", "", definition, token);
+  assert.equal(missing.status, 400);
+  assert.equal(
+    (await assertError(missing, "invalid_collection")).details[0].code,
+    "invalid_relation_target",
+  );
+
+  const membersResponse = await send(
+    "POST",
+    "",
+    {
+      id: "create-members",
+      parentRevision: "root",
+      name: "members",
+      kind: "auth",
+    },
+    token,
+  );
+  assert.equal(membersResponse.status, 201);
+  const members = (await membersResponse.json()).collection;
+  const postsResponse = await send(
+    "POST",
+    "",
+    {
+      ...definition,
+      parentRevision: "create-members",
+    },
+    token,
+  );
+  assert.equal(postsResponse.status, 201);
+  const posts = (await postsResponse.json()).collection;
+
+  const patchSchema = (name, collection, id, parentRevision, rules) =>
+    send(
+      "PATCH",
+      `/${name}`,
+      {
+        id,
+        parentRevision,
+        fields: collection.fields,
+        indexes: collection.indexes,
+        rules,
+      },
+      token,
+    );
+  assert.equal(
+    (
+      await patchSchema("members", members, "member-view", "create-posts", {
+        view: '@auth.collection = "members" && @record.id = @auth.id',
+      })
+    ).status,
+    200,
+  );
+  assert.equal(
+    (
+      await patchSchema("posts", posts, "post-writes", "member-view", {
+        create: '@auth.collection = "members" && @new.author != ""',
+        update: '@auth.collection = "members"',
+      })
+    ).status,
+    200,
+  );
+
+  const createMember = async (email) => {
+    const body = { email, password: credentials.password };
+    const created = await send("POST", "/members/records", body, token);
+    assert.equal(created.status, 201);
+    const { id } = await created.json();
+    const signedIn = await send("POST", "/members/auth-with-password", body);
+    assert.equal(signedIn.status, 200);
+    return { id, token: (await signedIn.json()).token };
+  };
+  const alice = await createMember("alice@example.test");
+  const bob = await createMember("bob@example.test");
+  const createPost = (author, bearer = alice.token) =>
+    send("POST", "/posts/records", { title: "Linked", author }, bearer);
+  const inaccessible = await createPost(bob.id);
+  const nonexistent = await createPost(randomUUID());
+  assert.equal(inaccessible.status, 400);
+  assert.equal(nonexistent.status, 400);
+  const referenceError = await assertError(inaccessible, "invalid_record");
+  assert.deepEqual(referenceError.details, [
+    { field: "author", code: "invalid_reference" },
+  ]);
+  assert.deepEqual(
+    await assertError(nonexistent, "invalid_record"),
+    referenceError,
+  );
+
+  const linked = await createPost(alice.id);
+  assert.equal(linked.status, 201);
+  const post = await linked.json();
+  assert.equal(post.author, alice.id);
+  const postPath = `/posts/records/${post.id}`;
+  const alicePath = `/members/records/${alice.id}`;
+  const deniedDelete = await send("DELETE", alicePath, undefined, token);
+  assert.equal(deniedDelete.status, 409);
+  await assertError(deniedDelete, "relation_conflict");
+  const deniedUpdate = await send(
+    "PATCH",
+    postPath,
+    { author: bob.id },
+    alice.token,
+  );
+  assert.equal(deniedUpdate.status, 400);
+  assert.deepEqual(
+    await assertError(deniedUpdate, "invalid_record"),
+    referenceError,
+  );
+  const update = await send("PATCH", postPath, { title: "Edited" }, bob.token);
+  assert.equal(update.status, 200);
+  assert.equal((await update.json()).author, alice.id);
+  const cleared = await send("PATCH", postPath, { author: null }, alice.token);
+  assert.equal(cleared.status, 200);
+  assert.equal((await cleared.json()).author, null);
+  assert.equal((await send("DELETE", alicePath, undefined, token)).status, 200);
+
+  const [raceLink, raceDelete] = await Promise.all([
+    createPost(bob.id, token),
+    send("DELETE", `/members/records/${bob.id}`, undefined, token),
+  ]);
+  if (raceLink.status === 201) {
+    assert.equal(raceDelete.status, 409);
+    await assertError(raceDelete, "relation_conflict");
+  } else {
+    assert.equal(raceLink.status, 400);
+    assert.equal(raceDelete.status, 200);
+    assert.deepEqual(
+      await assertError(raceLink, "invalid_record"),
+      referenceError,
+    );
+  }
+
+  const reviewer = { name: "reviewer", type: "relation", target: "members" };
+  const addReviewer = (field) =>
+    patchSchema(
+      "posts",
+      { ...posts, fields: [...posts.fields, field] },
+      "add-reviewer",
+      "post-writes",
+    );
+  assert.equal(
+    (await addReviewer({ ...reviewer, required: true })).status,
+    400,
+  );
+  const added = await addReviewer(reviewer);
+  assert.equal(added.status, 200);
+  const postWithReviewer = await send("GET", postPath, undefined, token);
+  assert.equal((await postWithReviewer.json()).reviewer, null);
+  const retarget = await patchSchema(
+    "posts",
+    {
+      ...posts,
+      fields: [...posts.fields, { ...reviewer, target: "posts" }],
+    },
+    "retarget-reviewer",
+    "add-reviewer",
+  );
+  assert.equal(retarget.status, 400);
+  const removed = await patchSchema(
+    "posts",
+    posts,
+    "remove-reviewer",
+    "add-reviewer",
+  );
+  assert.equal(removed.status, 200);
+  const postWithoutReviewer = await send("GET", postPath, undefined, token);
+  assert.equal(
+    Object.hasOwn(await postWithoutReviewer.json(), "reviewer"),
+    false,
+  );
+
+  const snapshotPath = "?format=snapshot";
+  const exported = await send("GET", snapshotPath, undefined, token);
+  assert.equal(exported.status, 200);
+  const snapshot = await exported.json();
+  assert.equal(snapshot.version, 1);
+  const exportedPosts = snapshot.collections.find(
+    ({ name }) => name === "posts",
+  );
+  assert.deepEqual(exportedPosts, posts);
+  const exportedMembers = snapshot.collections.find(
+    ({ name }) => name === "members",
+  );
+  const restored = await send(
+    "POST",
+    snapshotPath,
+    {
+      id: "restore-relations",
+      parentRevision: "remove-reviewer",
+      snapshot: {
+        version: snapshot.version,
+        collections: [
+          {
+            ...exportedPosts,
+            name: "copied_posts",
+            fields: exportedPosts.fields.map((field) =>
+              field.name === "author"
+                ? { ...field, target: "copied_members" }
+                : field,
+            ),
+            indexes: [
+              {
+                name: "idx_copied_posts_author",
+                fields: ["author"],
+                unique: false,
+              },
+            ],
+          },
+          { ...exportedMembers, name: "copied_members" },
+        ],
+      },
+    },
+    token,
+  );
+  assert.equal(restored.status, 200);
+  assert.equal((await restored.json()).applied, true);
+  const copied = await send("GET", "/copied_posts", undefined, token);
+  assert.equal(
+    (await copied.json()).collection.fields.find(
+      ({ name }) => name === "author",
+    ).target,
+    "copied_members",
+  );
+  const copiedMember = await send(
+    "POST",
+    "/copied_members/records",
+    credentials,
+    token,
+  );
+  assert.equal(copiedMember.status, 201);
+  const copiedId = (await copiedMember.json()).id;
+  const copiedPost = await send(
+    "POST",
+    "/copied_posts/records",
+    { author: copiedId },
+    token,
+  );
+  assert.equal(copiedPost.status, 201);
+  const copiedDelete = await send(
+    "DELETE",
+    `/copied_members/records/${copiedId}`,
+    undefined,
+    token,
+  );
+  assert.equal(copiedDelete.status, 409);
+  await assertError(copiedDelete, "relation_conflict");
+});
+
 test("a portable schema imports atomically and preserves destination-only definitions", async (t) => {
   const invalidToken = randomBytes(32).toString("base64url");
   const credentials = {

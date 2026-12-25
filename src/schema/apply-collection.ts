@@ -32,6 +32,25 @@ export interface CollectionSchemaDatabase extends AdminDatabase {
 }
 
 type SchemaConflict = "unauthorized" | "conflict";
+type InvalidRelation = { status: "invalid_relation"; issues: InputIssue[] };
+
+function relationTargetIssues(
+  collection: Pick<CollectionSchema, "fields">,
+  targets: ReadonlySet<string>,
+  path = "",
+): InputIssue[] {
+  return collection.fields.flatMap((field, position) =>
+    field.type === "relation" && !targets.has(field.target)
+      ? [
+          {
+            field: `${path}fields.${position}.target`,
+            code: "invalid_relation_target",
+            message: `The ${field.name} relation must target an existing application collection.`,
+          },
+        ]
+      : [],
+  );
+}
 
 interface SchemaWrites {
   statements: SchemaStatement[];
@@ -83,7 +102,19 @@ export async function applyCollection(
   db: CollectionSchemaDatabase,
   collection: CollectionSchema,
   sessionId: string,
-): Promise<"created" | SchemaConflict> {
+): Promise<"created" | SchemaConflict | InvalidRelation> {
+  if (collection.fields.some(({ type }) => type === "relation")) {
+    const catalog = await readCollectionCatalog(db);
+    if (catalog.revision !== collection.parentRevision) return "conflict";
+    const targets = new Set(
+      catalog.collections
+        .filter(({ isSystem }) => !isSystem)
+        .map(({ name }) => name),
+    );
+    targets.add(collection.name);
+    const issues = relationTargetIssues(collection, targets);
+    if (issues.length) return { status: "invalid_relation", issues };
+  }
   const result = await applySchemaWrites(
     db,
     collection,
@@ -96,6 +127,7 @@ export async function applyCollection(
 type UpdateResult =
   | { status: "updated"; collection: CollectionSchema; rules: RuleSources }
   | { status: "invalid_rule"; issues: InputIssue[] }
+  | InvalidRelation
   | { status: "missing" | "invalid" | SchemaConflict };
 
 export async function updateCollection(
@@ -164,6 +196,14 @@ export async function updateCollection(
   const catalog = await readCollectionCatalog(db);
   if (catalog.revision !== desired.parentRevision)
     return { status: "conflict" };
+  const targets = new Set(
+    catalog.collections
+      .filter(({ isSystem }) => !isSystem)
+      .map(({ name }) => name),
+  );
+  const invalidTargets = relationTargetIssues(update.collection, targets);
+  if (invalidTargets.length)
+    return { status: "invalid_relation", issues: invalidTargets };
   const existingRules =
     catalog.collections.find(({ name }) => name === desired.name)?.rules ?? {};
   const nextRules = { ...existingRules };
@@ -261,6 +301,7 @@ export async function updateCollection(
 
 type ImportResult =
   | { status: "complete"; revision: string; applied: boolean }
+  | InvalidRelation
   | { status: SchemaConflict };
 
 export async function importCollectionSnapshot(
@@ -287,12 +328,31 @@ export async function importCollectionSnapshot(
   const existing = new Map(
     catalog.collections.map((entry) => [entry.name, entry]),
   );
+  const targets = new Set(
+    catalog.collections
+      .filter(({ isSystem }) => !isSystem)
+      .map(({ name }) => name),
+  );
+  for (const { name } of input.collections) targets.add(name);
+  const issues = input.collections.flatMap((collection, position) =>
+    relationTargetIssues(
+      collection,
+      targets,
+      `snapshot.collections.${position}.`,
+    ),
+  );
+  if (issues.length) return { status: "invalid_relation", issues };
   const writes: SchemaWrites = {
     statements: [],
     newObjects: [],
     newCollections: [],
   };
-  for (const desired of input.collections) {
+  // Add columns to existing tables only after creating every new target table.
+  const ordered = [...input.collections].sort(
+    (left, right) =>
+      Number(existing.has(left.name)) - Number(existing.has(right.name)),
+  );
+  for (const desired of ordered) {
     const entry = existing.get(desired.name);
     let collectionWrites: SchemaWrites;
     if (!entry) {
