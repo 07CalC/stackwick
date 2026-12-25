@@ -4,16 +4,19 @@ import {
   QueryClient,
   QueryClientProvider,
   useQuery,
+  useQueryClient,
 } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 import {
   ApiError,
   adminPath,
   type Collection,
+  type CollectionCatalog,
   collectionsPath,
   request,
   type Session,
 } from "./api";
+import { CollectionSettings } from "./collection-settings";
 import { Records } from "./records";
 
 export function SessionWorkspace({
@@ -61,10 +64,15 @@ function Workspace({ token, onExit }: { token: string; onExit: () => void }) {
   const [search, setSearch] = useState("");
   const [signingOut, setSigningOut] = useState(false);
   const [logoutError, setLogoutError] = useState("");
+  const [settings, setSettings] = useState<{
+    collection: Collection | null;
+    revision: string;
+  } | null>(null);
+  const client = useQueryClient();
   const catalog = useQuery({
     queryKey: ["collections"],
     queryFn: ({ signal }) =>
-      request<{ collections: Collection[] }>(collectionsPath, {
+      request<CollectionCatalog>(collectionsPath, {
         token,
         signal,
       }),
@@ -133,7 +141,17 @@ function Workspace({ token, onExit }: { token: string; onExit: () => void }) {
             onChange={(event) => setSearch(event.target.value)}
           />
           <nav aria-label="Collection list">
-            <h2>Collections</h2>
+            <div className="sidebar-heading">
+              <h2>Collections</h2>
+              <button
+                type="button"
+                aria-label="Refresh collections"
+                disabled={catalog.isFetching}
+                onClick={() => catalog.refetch()}
+              >
+                ↻
+              </button>
+            </div>
             <ul>{application.map(collectionItem)}</ul>
             {system.length > 0 && (
               <details
@@ -150,6 +168,20 @@ function Workspace({ token, onExit }: { token: string; onExit: () => void }) {
               <p>No matching collections.</p>
             )}
           </nav>
+          {catalog.data && (
+            <button
+              type="button"
+              className="new-collection"
+              onClick={() =>
+                setSettings({
+                  collection: null,
+                  revision: catalog.data.revision,
+                })
+              }
+            >
+              New collection
+            </button>
+          )}
         </aside>
         <main className="collection-main">
           {catalog.isPending && (
@@ -166,10 +198,56 @@ function Workspace({ token, onExit }: { token: string; onExit: () => void }) {
             </div>
           )}
           {current && (
-            <Records key={current.name} collection={current} token={token} />
+            <Records
+              key={current.name}
+              collection={current}
+              token={token}
+              onSettings={() => {
+                if (catalog.data)
+                  setSettings({
+                    collection: current,
+                    revision: catalog.data.revision,
+                  });
+              }}
+            />
           )}
         </main>
       </div>
+      {settings && (
+        <CollectionSettings
+          collection={settings.collection}
+          revision={settings.revision}
+          targets={collections
+            .filter(({ isSystem }) => !isSystem)
+            .map(({ name }) => name)}
+          token={token}
+          onClose={() => setSettings(null)}
+          onApplied={({ revision, collection }) => {
+            client.setQueryData<CollectionCatalog>(
+              ["collections"],
+              (previous) => {
+                if (!previous || previous.revision !== settings.revision)
+                  return previous;
+                return {
+                  revision,
+                  collections: [
+                    ...previous.collections.filter(
+                      ({ name }) => name !== collection.name,
+                    ),
+                    { ...collection, isSystem: false },
+                  ].sort((left, right) => left.name.localeCompare(right.name)),
+                };
+              },
+            );
+            if (!settings.collection) {
+              setSelected(collection.name);
+              setSearch("");
+            }
+            void client.invalidateQueries({ queryKey: ["collections"] });
+            void client.invalidateQueries({ queryKey: ["records"] });
+          }}
+        />
+      )}
     </>
   );
 }

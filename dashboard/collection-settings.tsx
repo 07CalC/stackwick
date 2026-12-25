@@ -1,0 +1,389 @@
+import { useMutation } from "@tanstack/react-query";
+import { type FormEvent, useEffect, useRef, useState } from "react";
+import {
+  ApiError,
+  type Collection,
+  type CollectionApply,
+  collectionsPath,
+  request,
+} from "./api";
+import {
+  type FieldDraft,
+  fieldDraft,
+  type IndexDraft,
+  IssueList,
+  indexDraft,
+  indexFields,
+  SchemaField,
+  SchemaIndex,
+  type SchemaIssue,
+} from "./schema-fields";
+
+export function CollectionSettings({
+  collection,
+  revision,
+  targets,
+  token,
+  onClose,
+  onApplied,
+}: {
+  collection: Collection | null;
+  revision: string;
+  targets: string[];
+  token: string;
+  onClose: () => void;
+  onApplied: (result: CollectionApply) => void;
+}) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  const [name, setName] = useState(collection?.name ?? "");
+  const [kind, setKind] = useState<Collection["kind"]>(
+    collection?.kind ?? "base",
+  );
+  const [fields, setFields] = useState(
+    () => collection?.fields.map(fieldDraft) ?? [],
+  );
+  const [indexes, setIndexes] = useState(
+    () => collection?.indexes.map(indexDraft) ?? [],
+  );
+  const [inputIssues, setInputIssues] = useState<SchemaIssue[]>([]);
+  const [confirmed, setConfirmed] = useState(false);
+  const removed =
+    collection?.fields.filter(
+      (field) =>
+        !fields.some((row) => row.existing && row.field.name === field.name),
+    ) ?? [];
+  const removedIndexes =
+    collection?.indexes.filter(
+      (index) =>
+        !indexes.some((row) => row.existing && row.name === index.name),
+    ) ?? [];
+  const readOnly = collection?.isSystem ?? false;
+  const availableTargets =
+    name && !targets.includes(name) ? [...targets, name] : targets;
+
+  const save = useMutation({
+    gcTime: 0,
+    mutationFn: (body: object) =>
+      request<CollectionApply>(
+        collection
+          ? `${collectionsPath}/${encodeURIComponent(collection.name)}`
+          : collectionsPath,
+        { token, method: collection ? "PATCH" : "POST", body },
+      ),
+    onSuccess(result) {
+      onApplied(result);
+      dialog.current?.close();
+    },
+  });
+  const failure =
+    save.error instanceof ApiError ? save.error.failure : undefined;
+  const serverIssues: SchemaIssue[] =
+    failure?.message.map((message, index) => ({
+      message,
+      field: failure.details?.[index]?.field,
+    })) ?? (save.error ? [{ message: save.error.message }] : []);
+  const issues = [...inputIssues, ...serverIssues];
+  const issuesAt = (path: string) =>
+    issues.filter(
+      ({ field }) => field === path || field?.startsWith(`${path}.`),
+    );
+  const summary = issues.filter(
+    ({ field }) => !field || !/^(?:fields|indexes)\.\d+(?:\.|$)/.test(field),
+  );
+
+  useEffect(() => {
+    dialog.current?.showModal();
+  }, []);
+
+  function resetIssues() {
+    setInputIssues([]);
+    save.reset();
+  }
+
+  function setField(row: FieldDraft) {
+    resetIssues();
+    setFields((previous) =>
+      previous.map((field) => (field.key === row.key ? row : field)),
+    );
+  }
+
+  function removeField(row: FieldDraft) {
+    resetIssues();
+    setConfirmed(false);
+    setFields((previous) => previous.filter(({ key }) => key !== row.key));
+    if (row.field.name)
+      setIndexes((previous) =>
+        previous.filter(
+          (index) => !indexFields(index).includes(row.field.name),
+        ),
+      );
+  }
+
+  function setIndex(row: IndexDraft) {
+    resetIssues();
+    setIndexes((previous) =>
+      previous.map((index) => (index.key === row.key ? row : index)),
+    );
+  }
+
+  function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (readOnly || save.isPending || (removed.length > 0 && !confirmed))
+      return;
+    const invalid: SchemaIssue[] = [];
+    const parseAttribute = (
+      text: string,
+      path: string,
+      label: string,
+    ): unknown => {
+      if (!text.trim()) return undefined;
+      try {
+        return JSON.parse(text);
+      } catch {
+        invalid.push({ field: path, message: `${label} must be valid JSON.` });
+        return undefined;
+      }
+    };
+    const nextFields = fields.map((row, index) => ({
+      ...row.field,
+      default: parseAttribute(
+        row.defaultText,
+        `fields.${index}.default`,
+        "Default",
+      ),
+      checks: parseAttribute(
+        row.checksText,
+        `fields.${index}.checks`,
+        "Checks",
+      ),
+    }));
+    setInputIssues(invalid);
+    if (invalid.length) return;
+    save.mutate({
+      id: crypto.randomUUID(),
+      parentRevision: revision,
+      ...(!collection && { name, kind }),
+      fields: nextFields,
+      indexes: indexes.map((index) => ({
+        name: index.name,
+        fields: indexFields(index),
+        unique: index.unique,
+      })),
+    });
+  }
+
+  return (
+    <dialog
+      ref={dialog}
+      className="drawer"
+      aria-labelledby="collection-heading"
+      onClose={onClose}
+      onCancel={(event) => {
+        if (save.isPending) event.preventDefault();
+      }}
+    >
+      <header>
+        <div>
+          {collection && <p>{collection.name}</p>}
+          <h2 id="collection-heading">
+            {collection ? "Collection settings" : "New collection"}
+          </h2>
+        </div>
+        <button
+          type="button"
+          disabled={save.isPending}
+          onClick={() => dialog.current?.close()}
+        >
+          Close
+        </button>
+      </header>
+      {readOnly ? (
+        <div className="schema-readonly">
+          <p>System collection settings are read-only.</p>
+          <h3>Fields</h3>
+          <table aria-label="Fields">
+            <thead>
+              <tr>
+                <th scope="col">Name</th>
+                <th scope="col">Type</th>
+                <th scope="col">Attributes</th>
+              </tr>
+            </thead>
+            <tbody>
+              {fields.map(({ field }) => (
+                <tr key={field.name}>
+                  <td>
+                    <code>{field.name}</code>
+                  </td>
+                  <td>{field.type}</td>
+                  <td>
+                    {[
+                      field.required ? "Required" : "Nullable",
+                      field.hidden && "Hidden",
+                      field.generated,
+                      field.checks && JSON.stringify(field.checks),
+                    ]
+                      .filter(Boolean)
+                      .join(" · ")}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+          <h3>Indexes</h3>
+          {indexes.length ? (
+            <ul>
+              {indexes.map((index) => (
+                <li key={index.key}>
+                  <code>{index.name}</code> ({index.fieldsText})
+                  {index.unique ? " · Unique" : ""}
+                </li>
+              ))}
+            </ul>
+          ) : (
+            <p>No managed indexes.</p>
+          )}
+        </div>
+      ) : (
+        <form className="record-form schema-form" onSubmit={submit}>
+          <fieldset disabled={save.isPending}>
+            <IssueList issues={summary} />
+            {save.error instanceof ApiError && save.error.status === 409 && (
+              <p className="muted">
+                If the schema changed, close this drawer, refresh the
+                collections, and review the current definitions before saving
+                again.
+              </p>
+            )}
+            <div className="schema-grid">
+              <label>
+                Collection name{" "}
+                <input
+                  required
+                  value={name}
+                  readOnly={Boolean(collection)}
+                  onChange={(event) => {
+                    resetIssues();
+                    setName(event.target.value);
+                  }}
+                />
+              </label>
+              <label>
+                Collection kind{" "}
+                <select
+                  aria-label="Collection kind"
+                  value={kind}
+                  disabled={Boolean(collection)}
+                  onChange={(event) => {
+                    resetIssues();
+                    setKind(event.target.value as Collection["kind"]);
+                  }}
+                >
+                  <option value="base">Base</option>
+                  <option value="auth">Auth</option>
+                </select>
+              </label>
+            </div>
+            <section className="schema-group" aria-label="Fields">
+              <h3>Fields</h3>
+              {!collection && (
+                <p className="muted">
+                  The server adds managed fields when you create the collection.
+                </p>
+              )}
+              {fields.map((row, index) => (
+                <SchemaField
+                  key={row.key}
+                  row={row}
+                  kind={kind}
+                  targets={availableTargets}
+                  creating={!collection}
+                  issues={issuesAt(`fields.${index}`)}
+                  onChange={setField}
+                  onRemove={() => removeField(row)}
+                />
+              ))}
+              <button
+                type="button"
+                onClick={() => {
+                  resetIssues();
+                  setFields((previous) => [...previous, fieldDraft()]);
+                }}
+              >
+                New field
+              </button>
+            </section>
+            <section className="schema-group" aria-label="Indexes">
+              <h3>Indexes</h3>
+              {indexes.map((row, index) => (
+                <SchemaIndex
+                  key={row.key}
+                  row={row}
+                  issues={issuesAt(`indexes.${index}`)}
+                  onChange={setIndex}
+                  onRemove={() => {
+                    resetIssues();
+                    setIndexes((previous) =>
+                      previous.filter(({ key }) => key !== row.key),
+                    );
+                  }}
+                />
+              ))}
+              <button
+                type="button"
+                onClick={() => {
+                  resetIssues();
+                  setIndexes((previous) => [...previous, indexDraft()]);
+                }}
+              >
+                New index
+              </button>
+            </section>
+            {removed.length > 0 && (
+              <div className="schema-warning">
+                <p>
+                  Saving permanently removes the stored values for{" "}
+                  <strong>{removed.map(({ name }) => name).join(", ")}</strong>.
+                </p>
+                {removedIndexes.length > 0 && (
+                  <p>
+                    Dependent indexes will be removed:{" "}
+                    {removedIndexes.map(({ name }) => name).join(", ")}.
+                  </p>
+                )}
+                <label className="inline-check">
+                  <input
+                    type="checkbox"
+                    checked={confirmed}
+                    onChange={(event) => setConfirmed(event.target.checked)}
+                  />{" "}
+                  Confirm field removal
+                </label>
+              </div>
+            )}
+          </fieldset>
+          <footer className="drawer-actions">
+            <button
+              type="button"
+              disabled={save.isPending}
+              onClick={() => dialog.current?.close()}
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              className="primary"
+              disabled={save.isPending || (removed.length > 0 && !confirmed)}
+            >
+              {save.isPending
+                ? "Saving…"
+                : collection
+                  ? "Save changes"
+                  : "Create collection"}
+            </button>
+          </footer>
+        </form>
+      )}
+    </dialog>
+  );
+}

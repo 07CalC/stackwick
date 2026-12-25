@@ -18,9 +18,11 @@ import { RecordForm } from "./record-form";
 export function Records({
   collection,
   token,
+  onSettings,
 }: {
   collection: Collection;
   token: string;
+  onSettings: () => void;
 }) {
   const [page, setPage] = useState(1);
   const [record, setRecord] = useState<CollectionRecord | null>(null);
@@ -50,6 +52,9 @@ export function Records({
           {collection.name}
         </h1>
         <div className="toolbar-actions">
+          <button type="button" onClick={onSettings}>
+            Collection settings
+          </button>
           <button
             type="button"
             onClick={() => result.refetch()}

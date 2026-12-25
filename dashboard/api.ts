@@ -17,7 +17,24 @@ export interface Collection {
   name: string;
   kind: "base" | "auth";
   fields: CollectionField[];
+  indexes: CollectionIndex[];
   isSystem: boolean;
+}
+
+export interface CollectionIndex {
+  name: string;
+  fields: string[];
+  unique: boolean;
+}
+
+export interface CollectionCatalog {
+  revision: string;
+  collections: Collection[];
+}
+
+export interface CollectionApply {
+  revision: string;
+  collection: Omit<Collection, "isSystem">;
 }
 
 export interface CollectionField {
@@ -28,7 +45,15 @@ export interface CollectionField {
   generated?: "onCreate" | "onCreateAndUpdate";
   description?: string;
   target?: string;
+  onDelete?: "restrict" | "setNull" | "cascade";
   default?: RecordValue;
+  checks?: {
+    oneOf?: NonNullable<RecordValue>[];
+    min?: number;
+    max?: number;
+    minLength?: number;
+    maxLength?: number;
+  };
 }
 
 export type RecordValue = string | number | boolean | null;
