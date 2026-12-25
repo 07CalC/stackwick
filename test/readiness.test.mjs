@@ -211,6 +211,7 @@ test("the Worker serves the dashboard and its same-origin assets", async (t) => 
   );
   const html = await dashboard.text();
   assert.match(html, /<title>Stackwick Dashboard<\/title>/);
+  assert.match(html, /<div id="dashboard-root"><\/div>/);
   for (const [asset, mime] of [
     ["dashboard.js", "text/javascript"],
     ["dashboard.css", "text/css"],

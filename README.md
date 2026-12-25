@@ -12,7 +12,7 @@ The v0.1 design puts a collection API and a same-origin operator dashboard behin
 - **Administration.** Accounts in the system auth collection `__admins` have superuser access. An empty instance can create its first admin from the dashboard or through the collection API; setup closes after the first admin exists. Admins manage collection records, create accounts and other admins, and inspect and revoke sessions. Admin records use the same collection record routes as any other collection, with superuser invariants and last-admin protection applied by the Worker. The dashboard uses the same API as other clients and only keeps its session token in memory.
 - **Schema changes.** Admins can create collections, add nullable fields and indexes, and remove fields except for `id` and required auth fields. Field definitions support typed defaults, checks, descriptions, and generated timestamps. Saving validates and applies changes in one request. Version 1 JSON snapshots carry application collection definitions, including field attributes and indexes, across instances. Records, accounts, and API rules stay in their original instance.
 - **API rules.** Application collections have source rules for list, view, create, update, and delete. Rules compile to parameterized SQL when saved; unset rules require a live admin session, and live superusers bypass application rules. A rule-hidden mutation returns `404`. System collection definitions remain read-only.
-- **Operator dashboard.** `/_/` serves a compact developer console for signing in, browsing and editing records, editing schema fields and indexes, creating collections, setting API rules with compiler diagnostics, and importing or exporting schema snapshots.
+- **Operator dashboard.** `/_/` serves a compact developer console for first-admin setup, sign-in, browsing collections and records, and inspecting records in a side drawer.
 
 ## Run locally
 
@@ -28,7 +28,7 @@ JSON responses use a `{ data, error }` envelope. `GET http://localhost:8787/api/
 
 ## Operator dashboard
 
-`bun run dev` builds the React/Vite dashboard into `dashboard/build/` and serves it from the Worker at `/_/`. On an instance with no admin, choose **Create first admin** to name the initial account and sign in. Once an admin exists, setup closes and the form returns to sign-in. The bearer token stays in React memory and is sent only to the same-origin HTTP API. The dashboard is organized by collection, with Records, Schema, and API rules sections. It also creates collections and imports or exports schema snapshots. Server validation and authorization remain authoritative. See the [HTTP API](docs/contracts.md) and the [dashboard design direction](docs/dashboard-design.md).
+`bun run dev` builds the React/Vite dashboard into `dashboard/build/` and serves it from the Worker at `/_/`. On an instance with no admin, choose **Create first admin** to name the initial account and sign in. Once an admin exists, setup closes and the form returns to sign-in. The bearer token stays in React memory and is sent only to the same-origin HTTP API. Select a collection, browse its records, and open the right-side drawer to inspect a record or copy its ID. Record writes, schema changes, API rules, and snapshots are available through the [HTTP API](docs/contracts.md). See the [dashboard design direction](docs/dashboard-design.md).
 
 ## Cloudflare deployment
 

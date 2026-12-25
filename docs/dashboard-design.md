@@ -13,18 +13,25 @@ Stackwick is a developer console for inspecting and changing a running backend. 
 ## Workspace
 
 ```text
- Collections     notes                  Records   Schema   API rules
- ───────────     ───────────────────────────────────────────────────
-   notes         Records                               + New record
-   users         id            title                 updated_at
-   __admins      51af…         Release notes         2026-12-24 …
-                 3c29…         Build checklist       2026-12-23 …
+ Stackwick     Collections                                         Sign out
+ ──────────────────────────────────────────────────────────────────────────
+ Search collections…  Collections / notes       Collection settings   + New record
+ Collections          ────────────────────────────────────────────────────
+   notes              id            title                 updated_at
+   users              [Copy] 51af…  Release notes         2026-12-24 …   →
+ ▸ System             [Copy] 3c29…  Build checklist       2026-12-23 …   →
+                      ────────────────────────────────────────────────────
+                      Total: 2                               ‹ 1 ›
 ```
 
-- **Records:** A paginated grid. Select a row to inspect its fields; editing is a separate, explicit step. Use a full-width detail view on narrow screens.
-- **Schema:** Fields and indexes in plain tables, with required, nullable, and hidden states clearly labeled. System definitions remain inspectable.
-- **API rules:** One clearly labeled source field per operation, with unset rules visibly distinct from explicit `true` and `false`. Report compiler errors beside the relevant rule.
+- **Shell:** Use a slim header, a searchable collection sidebar, and a wide records workspace. Collapse system collections into their own group. Put the current collection name and its actions above the table and the result count and pagination below it.
+- **Records:** Show a paginated table with copyable IDs and typed values. Opening a row reveals a read-only right-side drawer over the table. Give editing its own explicit action. Keep the selected collection and page when the drawer closes. Use a full-width drawer on narrow screens.
+- **Collection settings:** Open a separate right-side drawer. Its **Fields** tab shows fields and indexes, with required, nullable, and hidden states clearly labeled. System definitions remain inspectable and read-only.
+- **API rules:** Use a tab in the collection settings drawer with one labeled source field per operation. Distinguish unset rules from explicit `true` and `false`, and show compiler errors beside the relevant rule.
+- **Relations:** Show the target and delete policy in field settings. Use plain labels for each outcome: block the deletion, clear the link, or delete referencing records. Only nullable relations offer the clear-link policy.
 
 ## First build
 
-Start with sign-in, the collection sidebar, a read-only records grid, and record inspection. The first workflow to validate is: select a collection, navigate a page by keyboard, inspect a record, and copy its ID without losing your place. Add record editing next, then schema and API rules using the same workspace.
+Start with first-admin setup and sign-in, the collection sidebar, a read-only records table, and the inspector. Validate selecting a collection, navigating a page by keyboard, inspecting a record, and copying its ID without losing your place. Add record editing next, then collection settings. Show toolbar actions as their workflows become available.
+
+Use React and Vite for the dashboard and TanStack Query to deduplicate and cache collection and record requests. Key record queries by collection and page, pass cancellation signals to fetch, and keep the cache scoped to the signed-in session. Keep the bearer token in memory.

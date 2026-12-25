@@ -1,0 +1,69 @@
+interface ApiFailure {
+  code: string;
+  message: string[];
+  details?: { field?: string }[];
+}
+
+export class ApiError extends Error {
+  constructor(
+    readonly status: number,
+    readonly failure?: ApiFailure,
+  ) {
+    super(failure?.message.join(" ") || `Request failed (${status}).`);
+  }
+}
+
+export interface Collection {
+  name: string;
+  kind: "base" | "auth";
+  fields: { name: string; type: string; hidden: boolean }[];
+  isSystem: boolean;
+}
+
+export type RecordValue = string | number | boolean | null;
+export type CollectionRecord = { id: string } & Record<string, RecordValue>;
+
+export interface RecordPage {
+  page: number;
+  totalPages: number;
+  totalItems: number;
+  items: CollectionRecord[];
+}
+
+export interface Session {
+  token: string;
+  expiresAt: number;
+}
+
+export const collectionsPath = "/api/collections";
+export const adminPath = `${collectionsPath}/__admins`;
+
+export async function request<Data>(
+  path: string,
+  options: {
+    token?: string;
+    method?: "POST";
+    body?: object;
+    signal?: AbortSignal;
+  } = {},
+): Promise<Data> {
+  const { token, method, body, signal } = options;
+  const response = await fetch(path, {
+    method,
+    signal,
+    redirect: "error",
+    headers: {
+      ...(token && { Authorization: `Bearer ${token}` }),
+      ...(body && { "Content-Type": "application/json" }),
+    },
+    body: body && JSON.stringify(body),
+  });
+  const envelope:
+    | { data: Data; error: null }
+    | { data: null; error: ApiFailure } = await response.json().catch(() => {
+    throw new ApiError(response.status);
+  });
+  if (!response.ok || envelope.error)
+    throw new ApiError(response.status, envelope.error ?? undefined);
+  return envelope.data;
+}
