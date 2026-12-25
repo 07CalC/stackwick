@@ -16,8 +16,18 @@ export class ApiError extends Error {
 export interface Collection {
   name: string;
   kind: "base" | "auth";
-  fields: { name: string; type: string; hidden: boolean }[];
+  fields: CollectionField[];
   isSystem: boolean;
+}
+
+export interface CollectionField {
+  name: string;
+  type: "text" | "integer" | "real" | "boolean" | "relation";
+  required: boolean;
+  hidden: boolean;
+  generated?: "onCreate" | "onCreateAndUpdate";
+  description?: string;
+  target?: string;
 }
 
 export type RecordValue = string | number | boolean | null;
@@ -42,7 +52,7 @@ export async function request<Data>(
   path: string,
   options: {
     token?: string;
-    method?: "POST";
+    method?: "POST" | "PATCH";
     body?: object;
     signal?: AbortSignal;
   } = {},

@@ -1,0 +1,293 @@
+import { useMutation } from "@tanstack/react-query";
+import { type FormEvent, useState } from "react";
+import {
+  ApiError,
+  type Collection,
+  type CollectionField,
+  type CollectionRecord,
+  type RecordValue,
+  request,
+} from "./api";
+
+type Draft = Partial<Record<string, string | null>>;
+
+function editableFields(collection: Collection) {
+  return collection.fields.filter(
+    ({ name, generated }) =>
+      name !== "id" &&
+      !generated &&
+      !(collection.kind === "auth" && name === "password_verifier"),
+  );
+}
+
+function initialValue(field: CollectionField, record: CollectionRecord) {
+  if (field.hidden || !Object.hasOwn(record, field.name)) return undefined;
+  const value = record[field.name];
+  return value === null ? null : String(value);
+}
+
+function isCredential(collection: Collection, field: CollectionField) {
+  return (
+    collection.kind === "auth" &&
+    (field.name === "email" || field.name === "password")
+  );
+}
+
+export function RecordForm({
+  collection,
+  record,
+  path,
+  token,
+  onSaved,
+  onCancel,
+  onPending,
+}: {
+  collection: Collection;
+  record: CollectionRecord;
+  path: string;
+  token: string;
+  onSaved: (record: CollectionRecord) => void;
+  onCancel: () => void;
+  onPending: (pending: boolean) => void;
+}) {
+  const [draft, setDraft] = useState<Draft>({});
+  const [numberErrors, setNumberErrors] = useState<string[]>([]);
+  const fields = editableFields(collection);
+  const fieldNames = new Set(fields.map(({ name }) => name));
+  const drafted = (name: string) =>
+    Object.hasOwn(draft, name) ? draft[name] : undefined;
+  const save = useMutation({
+    gcTime: 0,
+    mutationFn: (body: Record<string, RecordValue>) =>
+      request<CollectionRecord>(`${path}/${encodeURIComponent(record.id)}`, {
+        token,
+        method: "PATCH",
+        body,
+      }),
+  });
+  const failure =
+    save.error instanceof ApiError ? save.error.failure : undefined;
+  const issues =
+    failure?.message.map((message, position) => ({
+      message,
+      field: failure.details?.[position]?.field,
+    })) ??
+    (save.error ? [{ message: save.error.message, field: undefined }] : []);
+  const summary = issues.filter(
+    ({ field }) => !field || !fieldNames.has(field),
+  );
+
+  function setValue(name: string, value: string | null | undefined) {
+    save.reset();
+    setNumberErrors((errors) => errors.filter((field) => field !== name));
+    setDraft((previous) => ({ ...previous, [name]: value }));
+  }
+
+  async function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const invalid: string[] = [];
+    const values = fields.flatMap((field): [string, RecordValue][] => {
+      const { name, type } = field;
+      const value = drafted(name);
+      if (value === undefined || value === initialValue(field, record))
+        return [];
+      if (isCredential(collection, field) && value === "") return [];
+      if (value === null) return [[name, null]];
+      if (type === "boolean") return value ? [[name, value === "true"]] : [];
+      if (type !== "integer" && type !== "real") return [[name, value]];
+      const number = Number(value);
+      if (
+        value === "" ||
+        !Number.isFinite(number) ||
+        (type === "integer" && !Number.isSafeInteger(number))
+      ) {
+        invalid.push(name);
+        return [];
+      }
+      return [[name, number]];
+    });
+    setNumberErrors(invalid);
+    if (invalid.length || !values.length) return;
+    onPending(true);
+    try {
+      const saved = await save.mutateAsync(Object.fromEntries(values));
+      onSaved(saved);
+    } catch {
+      // The mutation retains the error and the form retains the draft.
+    } finally {
+      onPending(false);
+    }
+  }
+
+  const changed = fields.some((field) => {
+    const value = drafted(field.name);
+    return (
+      value !== undefined &&
+      value !== initialValue(field, record) &&
+      !(
+        value === "" &&
+        (isCredential(collection, field) || field.type === "boolean")
+      )
+    );
+  });
+
+  return (
+    <form className="record-form" onSubmit={submit}>
+      <fieldset disabled={save.isPending}>
+        {fields.length === 0 && <p>No editable fields.</p>}
+        {summary.length > 0 && (
+          <ul className="errors" role="alert">
+            {Array.from(
+              new Set(summary.map(({ message }) => message)),
+              (message) => (
+                <li key={message}>{message}</li>
+              ),
+            )}
+          </ul>
+        )}
+        {fields.map((field) => {
+          const initial = initialValue(field, record);
+          const credential = isCredential(collection, field);
+          const changedValue = drafted(field.name);
+          const value = changedValue === undefined ? initial : changedValue;
+          const messages = issues
+            .filter(({ field: name }) => name === field.name)
+            .map(({ message }) => message);
+          if (numberErrors.includes(field.name)) {
+            messages.push(
+              field.type === "integer"
+                ? "Enter a safe whole number."
+                : "Enter a finite number.",
+            );
+          }
+          return (
+            <RecordInput
+              key={field.name}
+              field={field}
+              credential={credential}
+              value={value}
+              messages={messages}
+              onChange={(next) => setValue(field.name, next)}
+              onReset={
+                changedValue !== undefined
+                  ? () => setValue(field.name, undefined)
+                  : undefined
+              }
+            />
+          );
+        })}
+      </fieldset>
+      <footer className="drawer-actions">
+        <button type="button" disabled={save.isPending} onClick={onCancel}>
+          Cancel
+        </button>
+        <button
+          type="submit"
+          className="primary"
+          disabled={!changed || save.isPending}
+        >
+          {save.isPending ? "Saving…" : "Save changes"}
+        </button>
+      </footer>
+    </form>
+  );
+}
+
+function RecordInput({
+  field,
+  credential,
+  value,
+  messages,
+  onChange,
+  onReset,
+}: {
+  field: CollectionField;
+  credential: boolean;
+  value: string | null | undefined;
+  messages: string[];
+  onChange: (value: string | null | undefined) => void;
+  onReset?: () => void;
+}) {
+  const { name, type, required, hidden, description, target } = field;
+  const id = `record-field-${name}`;
+  const help = [
+    description,
+    target && `Record ID from ${target}.`,
+    hidden && "The current value is private. Leave untouched to keep it.",
+  ]
+    .filter(Boolean)
+    .join(" ");
+  const input = {
+    id,
+    "aria-describedby":
+      [help && `${id}-help`, messages.length > 0 && `${id}-errors`]
+        .filter(Boolean)
+        .join(" ") || undefined,
+    "aria-invalid": messages.length > 0 || undefined,
+    disabled: value === null,
+    value: value ?? "",
+  };
+  return (
+    <div className="record-input">
+      <label htmlFor={id}>{name}</label>
+      {help && (
+        <p id={`${id}-help`} className="muted">
+          {help}
+        </p>
+      )}
+      {type === "boolean" ? (
+        <select {...input} onChange={(event) => onChange(event.target.value)}>
+          <option value="">—</option>
+          <option value="true">True</option>
+          <option value="false">False</option>
+        </select>
+      ) : type === "text" && !credential ? (
+        <textarea
+          {...input}
+          rows={2}
+          onChange={(event) => onChange(event.target.value)}
+        />
+      ) : (
+        <input
+          {...input}
+          type={credential ? name : type === "relation" ? "text" : "number"}
+          autoComplete={
+            name === "password" && credential ? "new-password" : "off"
+          }
+          step={type === "integer" ? 1 : "any"}
+          onChange={(event) => onChange(event.target.value)}
+        />
+      )}
+      <div className="field-options">
+        {!required && !credential && (
+          <label>
+            <input
+              type="checkbox"
+              aria-label={`Set ${name} to null`}
+              checked={value === null}
+              onChange={(event) => onChange(event.target.checked ? null : "")}
+            />
+            Set to null
+          </label>
+        )}
+        {hidden && type === "text" && !credential && value === undefined && (
+          <button type="button" onClick={() => onChange("")}>
+            Set empty string
+          </button>
+        )}
+        {onReset && (
+          <button type="button" onClick={onReset}>
+            Leave unchanged
+          </button>
+        )}
+      </div>
+      {messages.length > 0 && (
+        <ul id={`${id}-errors`} role="alert" className="errors">
+          {Array.from(new Set(messages), (message) => (
+            <li key={message}>{message}</li>
+          ))}
+        </ul>
+      )}
+    </div>
+  );
+}

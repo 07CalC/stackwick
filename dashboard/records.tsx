@@ -1,4 +1,8 @@
-import { keepPreviousData, useQuery } from "@tanstack/react-query";
+import {
+  keepPreviousData,
+  useQuery,
+  useQueryClient,
+} from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
 import {
   type Collection,
@@ -8,6 +12,7 @@ import {
   type RecordValue,
   request,
 } from "./api";
+import { RecordForm } from "./record-form";
 
 export function Records({
   collection,
@@ -18,13 +23,13 @@ export function Records({
 }) {
   const [page, setPage] = useState(1);
   const [record, setRecord] = useState<CollectionRecord | null>(null);
+  const client = useQueryClient();
+  const path = `${collectionsPath}/${encodeURIComponent(collection.name)}/records`;
+  const recordPages = ["records", collection.name];
   const result = useQuery({
-    queryKey: ["records", collection.name, page],
+    queryKey: [...recordPages, page],
     queryFn: ({ signal }) =>
-      request<RecordPage>(
-        `${collectionsPath}/${encodeURIComponent(collection.name)}/records?page=${page}`,
-        { signal, token },
-      ),
+      request<RecordPage>(`${path}?page=${page}`, { signal, token }),
     placeholderData: keepPreviousData,
   });
   const visible = collection.fields.filter(({ hidden }) => !hidden);
@@ -144,7 +149,23 @@ export function Records({
         <Inspector
           collection={collection}
           record={record}
+          token={token}
+          path={path}
           onClose={() => setRecord(null)}
+          onSaved={(saved) => {
+            setRecord(saved);
+            client.setQueriesData<RecordPage>(
+              { queryKey: recordPages },
+              (previous) =>
+                previous && {
+                  ...previous,
+                  items: previous.items.map((item) =>
+                    item.id === saved.id ? saved : item,
+                  ),
+                },
+            );
+            void client.invalidateQueries({ queryKey: recordPages });
+          }}
         />
       )}
     </>
@@ -154,13 +175,21 @@ export function Records({
 function Inspector({
   collection,
   record,
+  path,
+  token,
   onClose,
+  onSaved,
 }: {
   collection: Collection;
   record: CollectionRecord;
+  path: string;
+  token: string;
   onClose: () => void;
+  onSaved: (record: CollectionRecord) => void;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
+  const [editing, setEditing] = useState(false);
+  const [pending, setPending] = useState(false);
   useEffect(() => {
     if (!dialog.current?.open) dialog.current?.showModal();
   }, []);
@@ -170,39 +199,75 @@ function Inspector({
       className="drawer"
       aria-labelledby="record-heading"
       onClose={onClose}
+      onCancel={(event) => {
+        if (pending) event.preventDefault();
+      }}
     >
       <header>
         <div>
           <p>{collection.name}</p>
-          <h2 id="record-heading">Inspect record</h2>
+          <h2
+            id="record-heading"
+            key={String(editing)}
+            ref={(node) => node?.focus()}
+            tabIndex={-1}
+          >
+            {editing ? "Edit record" : "Inspect record"}
+          </h2>
         </div>
-        <button type="button" onClick={() => dialog.current?.close()}>
-          Close
-        </button>
+        <div className="toolbar-actions">
+          {!editing && (
+            <button type="button" onClick={() => setEditing(true)}>
+              Edit
+            </button>
+          )}
+          <button
+            type="button"
+            disabled={pending}
+            onClick={() => dialog.current?.close()}
+          >
+            Close
+          </button>
+        </div>
       </header>
-      <dl>
-        {collection.fields
-          .filter(({ hidden }) => !hidden)
-          .map(({ name, type }) => (
-            <div key={name}>
-              <dt>
-                <code>{name}</code>
-                <span>{type}</span>
-              </dt>
-              <dd>
-                {name === "id" ? (
-                  <CopyId id={record.id} />
-                ) : (
-                  <Value
-                    value={
-                      Object.hasOwn(record, name) ? record[name] : undefined
-                    }
-                  />
-                )}
-              </dd>
-            </div>
-          ))}
-      </dl>
+      {editing ? (
+        <RecordForm
+          collection={collection}
+          record={record}
+          path={path}
+          token={token}
+          onCancel={() => setEditing(false)}
+          onPending={setPending}
+          onSaved={(saved) => {
+            onSaved(saved);
+            setEditing(false);
+          }}
+        />
+      ) : (
+        <dl>
+          {collection.fields
+            .filter(({ hidden }) => !hidden)
+            .map(({ name, type }) => (
+              <div key={name}>
+                <dt>
+                  <code>{name}</code>
+                  <span>{type}</span>
+                </dt>
+                <dd>
+                  {name === "id" ? (
+                    <CopyId id={record.id} />
+                  ) : (
+                    <Value
+                      value={
+                        Object.hasOwn(record, name) ? record[name] : undefined
+                      }
+                    />
+                  )}
+                </dd>
+              </div>
+            ))}
+        </dl>
+      )}
     </dialog>
   );
 }

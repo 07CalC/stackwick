@@ -1,4 +1,5 @@
 import {
+  MutationCache,
   QueryCache,
   QueryClient,
   QueryClientProvider,
@@ -26,6 +27,11 @@ export function SessionWorkspace({
     () =>
       new QueryClient({
         queryCache: new QueryCache({
+          onError(error) {
+            if (error instanceof ApiError && error.status === 401) onExit();
+          },
+        }),
+        mutationCache: new MutationCache({
           onError(error) {
             if (error instanceof ApiError && error.status === 401) onExit();
           },
