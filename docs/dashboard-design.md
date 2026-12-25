@@ -29,9 +29,10 @@ Stackwick is a developer console for inspecting and changing a running backend. 
 - **Collection settings:** Open a separate right-side drawer. Its **Fields** tab shows fields and indexes, with required, nullable, and hidden states clearly labeled. System definitions remain inspectable and read-only.
 - **API rules:** Use a tab in the collection settings drawer with one labeled source field per operation. Distinguish unset rules from explicit `true` and `false`, and show compiler errors beside the relevant rule.
 - **Relations:** Show the target and delete policy in field settings. Use plain labels for each outcome: block the deletion, clear the link, or delete referencing records. Only nullable relations offer the clear-link policy.
+- **Schema snapshots:** Open a drawer from the collection sidebar. Export version 1 JSON, or choose a local file and preview the collection names before applying it. Display the destination revision and keep the selected file when an import conflicts so the operator can review it against the refreshed destination.
 
-## First build
+## Core workflow
 
-Start with first-admin setup and sign-in, the collection sidebar, a read-only records table, and the inspector. Validate selecting a collection, navigating a page by keyboard, inspecting a record, and copying its ID without losing your place. Add record editing next, then collection settings. Show toolbar actions as their workflows become available.
+After first-admin setup or sign-in, select a collection, navigate records with the keyboard, and inspect a record or copy its ID without losing your place. Create and edit records with typed forms, confirm deletions, and use the separate collection settings drawer for schema and rule changes.
 
 Use React and Vite for the dashboard and TanStack Query to deduplicate and cache collection and record requests. Key record queries by collection and page, pass cancellation signals to fetch, and keep the cache scoped to the signed-in session. Keep the bearer token in memory.

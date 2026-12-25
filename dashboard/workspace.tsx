@@ -18,6 +18,7 @@ import {
 } from "./api";
 import { CollectionSettings } from "./collection-settings";
 import { Records } from "./records";
+import { SchemaSnapshots } from "./schema-snapshots";
 
 export function SessionWorkspace({
   session,
@@ -68,6 +69,7 @@ function Workspace({ token, onExit }: { token: string; onExit: () => void }) {
     collection: Collection | null;
     revision: string;
   } | null>(null);
+  const [snapshotRevision, setSnapshotRevision] = useState<string | null>(null);
   const client = useQueryClient();
   const catalog = useQuery({
     queryKey: ["collections"],
@@ -82,6 +84,10 @@ function Workspace({ token, onExit }: { token: string; onExit: () => void }) {
     collections.find(({ name }) => name === selected) ??
     collections.find(({ isSystem }) => !isSystem) ??
     collections[0];
+  const currentName = current?.name;
+  useEffect(() => {
+    if (!selected && currentName) setSelected(currentName);
+  }, [currentName, selected]);
   const matching = collections.filter(({ name }) =>
     name.toLowerCase().includes(search.trim().toLowerCase()),
   );
@@ -100,6 +106,11 @@ function Workspace({ token, onExit }: { token: string; onExit: () => void }) {
     } finally {
       setSigningOut(false);
     }
+  }
+
+  function refreshSchema() {
+    void client.invalidateQueries({ queryKey: ["collections"] });
+    void client.invalidateQueries({ queryKey: ["records"] });
   }
 
   function collectionItem(collection: Collection) {
@@ -169,18 +180,27 @@ function Workspace({ token, onExit }: { token: string; onExit: () => void }) {
             )}
           </nav>
           {catalog.data && (
-            <button
-              type="button"
-              className="new-collection"
-              onClick={() =>
-                setSettings({
-                  collection: null,
-                  revision: catalog.data.revision,
-                })
-              }
-            >
-              New collection
-            </button>
+            <>
+              <button
+                type="button"
+                className="new-collection"
+                onClick={() =>
+                  setSettings({
+                    collection: null,
+                    revision: catalog.data.revision,
+                  })
+                }
+              >
+                New collection
+              </button>
+              <button
+                type="button"
+                className="new-collection"
+                onClick={() => setSnapshotRevision(catalog.data.revision)}
+              >
+                Schema snapshots
+              </button>
+            </>
           )}
         </aside>
         <main className="collection-main">
@@ -243,9 +263,16 @@ function Workspace({ token, onExit }: { token: string; onExit: () => void }) {
               setSelected(collection.name);
               setSearch("");
             }
-            void client.invalidateQueries({ queryKey: ["collections"] });
-            void client.invalidateQueries({ queryKey: ["records"] });
+            refreshSchema();
           }}
+        />
+      )}
+      {snapshotRevision !== null && (
+        <SchemaSnapshots
+          token={token}
+          revision={snapshotRevision}
+          onClose={() => setSnapshotRevision(null)}
+          onCatalogChanged={refreshSchema}
         />
       )}
     </>

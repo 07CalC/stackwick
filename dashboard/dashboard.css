@@ -524,6 +524,28 @@ td .id-button {
   display: grid;
   gap: 1rem;
 }
+.snapshot-section {
+  display: grid;
+  justify-items: start;
+  gap: 0.65rem;
+  padding: 1rem 1.25rem;
+  border-bottom: 1px solid var(--border);
+}
+.snapshot-section h3 {
+  margin: 0;
+}
+.snapshot-section label {
+  display: grid;
+  width: 100%;
+  gap: 0.35rem;
+}
+.snapshot-preview {
+  width: 100%;
+  padding: 0.65rem 0.8rem;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  overflow-wrap: anywhere;
+}
 .record-input .rule-source {
   font-family: ui-monospace, monospace;
 }
