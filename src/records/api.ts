@@ -31,6 +31,7 @@ import {
 export interface CollectionRequestContext {
   db: CollectionSchemaDatabase;
   session: RequestSession | null;
+  passwordPepper: string | undefined;
 }
 
 export type RecordApiError =
@@ -103,6 +104,7 @@ export async function createCollectionRecord(
       input.value,
       rule,
       request.session,
+      request.passwordPepper,
     );
   } else {
     result = await createBaseRecord(
@@ -222,6 +224,7 @@ export async function updateCollectionRecord(
       input.value,
       rule,
       request.session,
+      request.passwordPepper,
     );
   } else {
     result = await updateBaseRecord(

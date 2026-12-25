@@ -6,7 +6,8 @@ import {
 } from "../src/auth/password.ts";
 
 const password = randomBytes(24).toString("base64url");
-const modernVerifier = await createPasswordVerifier(password);
+const pepper = randomBytes(32).toString("base64");
+const modernVerifier = await createPasswordVerifier(password, pepper);
 const [, modernIterations] = modernVerifier.split("$");
 
 const legacySalt = randomBytes(16);
@@ -17,8 +18,11 @@ const legacyVerifier = `scrypt-v1$${legacySalt.toString("base64url")}$${scryptSy
   { N: 32768, r: 8, p: 3, maxmem: 64 * 1024 * 1024 },
 ).toString("base64url")}`;
 
-assert.equal(await verifyPassword(password, modernVerifier), true);
-assert.equal(await verifyPassword("wrong password", modernVerifier), false);
+assert.equal(await verifyPassword(password, modernVerifier, pepper), true);
+assert.equal(
+  await verifyPassword("wrong password", modernVerifier, pepper),
+  false,
+);
 assert.equal(await verifyPassword(password, legacyVerifier), true);
 
 async function measure(label, operation, samples) {
@@ -41,13 +45,13 @@ async function measure(label, operation, samples) {
 
 const measurements = [
   await measure(
-    `pbkdf2-sha256-v1 verify (${modernIterations} iterations)`,
-    () => verifyPassword(password, modernVerifier),
+    `pbkdf2-sha256-pepper-v1 verify (${modernIterations} iterations)`,
+    () => verifyPassword(password, modernVerifier, pepper),
     5,
   ),
   await measure(
-    "pbkdf2-sha256-v1 create verifier",
-    () => createPasswordVerifier(password),
+    "pbkdf2-sha256-pepper-v1 create verifier",
+    () => createPasswordVerifier(password, pepper),
     5,
   ),
   await measure(

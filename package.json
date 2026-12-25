@@ -17,6 +17,13 @@
     "deploy": "bun run build:dashboard && wrangler d1 migrations apply DB --remote && wrangler deploy",
     "check": "bun run lint && bun run typecheck && bun run test && bun run build"
   },
+  "cloudflare": {
+    "bindings": {
+      "PASSWORD_PEPPER": {
+        "description": "Secret pepper mixed into password verifiers. Generate a stable random value with `openssl rand -base64 32` (at least 32 bytes). Changing it later invalidates existing passwords until they are reset."
+      }
+    }
+  },
   "dependencies": {
     "@tanstack/react-query": "5.108.9",
     "hono": "5.0.5",

@@ -214,6 +214,7 @@ collectionRoutes.post(
         context.env.DB,
         context.req.param("collection"),
         credentials.value,
+        context.env.PASSWORD_PEPPER,
       );
       if (session === "collection_not_found")
         return apiError(context, "collection_not_found");

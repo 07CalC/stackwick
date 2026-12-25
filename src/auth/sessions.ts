@@ -15,6 +15,7 @@ import type { AccountCredentials } from "./accounts";
 import {
   createPasswordVerifier,
   needsPasswordVerifierUpgrade,
+  requirePasswordPepper,
   verifyPassword,
 } from "./password";
 
@@ -56,9 +57,11 @@ export async function loginCollectionAccount(
   db: CollectionSchemaDatabase,
   name: string,
   { email, password }: AccountCredentials,
+  passwordPepper: string | undefined,
 ): Promise<IssuedSession | "collection_not_found" | null> {
   const collection = await readAuthCollection(db, name);
   if (!collection) return "collection_not_found";
+  requirePasswordPepper(passwordPepper);
   const { name: table, isSystem } = collection;
 
   const account = await db
@@ -66,7 +69,11 @@ export async function loginCollectionAccount(
     .bind(email)
     .first<{ id: string; password_verifier: string }>();
   if (
-    !(await verifyPassword(password, account?.password_verifier)) ||
+    !(await verifyPassword(
+      password,
+      account?.password_verifier,
+      passwordPepper,
+    )) ||
     !account
   ) {
     return null;
@@ -100,7 +107,10 @@ export async function loginCollectionAccount(
       );
 
   if (needsPasswordVerifierUpgrade(account.password_verifier)) {
-    const upgradedVerifier = await createPasswordVerifier(password);
+    const upgradedVerifier = await createPasswordVerifier(
+      password,
+      passwordPepper,
+    );
     // Upgrade and issue the session in one atomic batch, so a concurrent
     // credential change cannot issue a session from stale credentials.
     const [, inserted] = await db.batch([
@@ -126,7 +136,11 @@ export async function loginCollectionAccount(
       !current ||
       current.email !== email ||
       current.password_verifier === account.password_verifier ||
-      !(await verifyPassword(password, current.password_verifier))
+      !(await verifyPassword(
+        password,
+        current.password_verifier,
+        passwordPepper,
+      ))
     ) {
       return null;
     }

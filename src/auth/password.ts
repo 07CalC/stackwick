@@ -3,13 +3,16 @@ import { scrypt, timingSafeEqual } from "node:crypto";
 
 const saltBytes = 16;
 const hashBytes = 32;
+const minimumPasswordPepperBytes = 32;
 // Tuned to stay under the free Workers 10 ms CPU limit on a local host.
 const passwordVerifierIterations = 10_000;
 // Bound stored work factors so a corrupt verifier cannot pin CPU.
 const maxPasswordVerifierIterations = 2_000_000;
 const passwordEncoder = new TextEncoder();
-const pbkdf2Pattern =
+const legacyPbkdf2Pattern =
   /^pbkdf2-sha256-v1\$([1-9]\d{0,6})\$([\w-]{22})\$([\w-]{43})$/;
+const pepperedPbkdf2Pattern =
+  /^pbkdf2-sha256-pepper-v1\$([1-9]\d{0,6})\$([\w-]{22})\$([\w-]{43})$/;
 const scryptPattern = /^scrypt-v1\$([\w-]{22})\$([\w-]{43})$/;
 
 function encodeBase64Url(bytes: Uint8Array): string {
@@ -57,14 +60,50 @@ function deriveScryptKey(password: string, salt: Buffer): Promise<Buffer> {
   });
 }
 
+export function requirePasswordPepper(pepper: string | undefined): string {
+  if (
+    typeof pepper !== "string" ||
+    passwordEncoder.encode(pepper).length < minimumPasswordPepperBytes
+  ) {
+    throw new Error(
+      `PASSWORD_PEPPER must contain at least ${minimumPasswordPepperBytes} bytes`,
+    );
+  }
+  return pepper;
+}
+
+async function derivePepperedPassword(
+  password: string,
+  pepper: string,
+): Promise<Uint8Array<ArrayBuffer>> {
+  const key = await crypto.subtle.importKey(
+    "raw",
+    passwordEncoder.encode(pepper),
+    { name: "HMAC", hash: "SHA-256" },
+    false,
+    ["sign"],
+  );
+  const signature = await crypto.subtle.sign(
+    "HMAC",
+    key,
+    passwordEncoder.encode(password),
+  );
+  return new Uint8Array(signature);
+}
+
 async function derivePbkdf2Key(
   password: string,
   salt: Uint8Array<ArrayBuffer>,
   iterations: number,
+  pepper?: string,
 ): Promise<Uint8Array<ArrayBuffer>> {
+  const keyMaterial =
+    pepper === undefined
+      ? passwordEncoder.encode(password)
+      : await derivePepperedPassword(password, pepper);
   const key = await crypto.subtle.importKey(
     "raw",
-    passwordEncoder.encode(password),
+    keyMaterial,
     "PBKDF2",
     false,
     ["deriveBits"],
@@ -81,27 +120,51 @@ export function needsPasswordVerifierUpgrade(
   verifier: string | undefined,
 ): boolean {
   if (scryptPattern.test(verifier ?? "")) return true;
-  const pbkdf2 = pbkdf2Pattern.exec(verifier ?? "");
-  return pbkdf2 !== null && Number(pbkdf2[1]) < passwordVerifierIterations;
+  const legacy = legacyPbkdf2Pattern.exec(verifier ?? "");
+  // Add the pepper at the current work factor without downgrading stronger verifiers.
+  if (legacy) return Number(legacy[1]) <= passwordVerifierIterations;
+  const peppered = pepperedPbkdf2Pattern.exec(verifier ?? "");
+  return peppered !== null && Number(peppered[1]) < passwordVerifierIterations;
 }
 
 export async function createPasswordVerifier(
   password: string,
+  pepper: string | undefined,
 ): Promise<string> {
+  const configuredPepper = requirePasswordPepper(pepper);
   const salt = crypto.getRandomValues(new Uint8Array(saltBytes));
   const hash = await derivePbkdf2Key(
     password,
     salt,
     passwordVerifierIterations,
+    configuredPepper,
   );
-  return `pbkdf2-sha256-v1$${passwordVerifierIterations}$${encodeBase64Url(salt)}$${encodeBase64Url(hash)}`;
+  return `pbkdf2-sha256-pepper-v1$${passwordVerifierIterations}$${encodeBase64Url(salt)}$${encodeBase64Url(hash)}`;
 }
 
 export async function verifyPassword(
   password: string,
   verifier: string | undefined,
+  pepper?: string,
 ): Promise<boolean> {
-  const pbkdf2 = pbkdf2Pattern.exec(verifier ?? "");
+  const peppered = pepperedPbkdf2Pattern.exec(verifier ?? "");
+  if (peppered) {
+    const configuredPepper = requirePasswordPepper(pepper);
+    const iterations = Number(peppered[1]);
+    const salt = decodeBase64Url(peppered[2], saltBytes);
+    const expected = decodeBase64Url(peppered[3], hashBytes);
+    if (iterations <= maxPasswordVerifierIterations && salt && expected) {
+      const actual = await derivePbkdf2Key(
+        password,
+        salt,
+        iterations,
+        configuredPepper,
+      );
+      return timingSafeEqual(actual, expected);
+    }
+  }
+
+  const pbkdf2 = legacyPbkdf2Pattern.exec(verifier ?? "");
   if (pbkdf2) {
     const iterations = Number(pbkdf2[1]);
     const salt = decodeBase64Url(pbkdf2[2], saltBytes);

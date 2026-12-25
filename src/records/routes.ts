@@ -41,7 +41,11 @@ recordRoutes.use("*", async (context, next) => {
     if (authorization !== undefined && !session) {
       return apiError(context, "unauthorized");
     }
-    context.set("recordRequest", { db: context.env.DB, session });
+    context.set("recordRequest", {
+      db: context.env.DB,
+      session,
+      passwordPepper: context.env.PASSWORD_PEPPER,
+    });
   } catch {
     context.set("recordRequest", null);
   }

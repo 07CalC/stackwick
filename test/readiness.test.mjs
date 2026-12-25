@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import {
   createHash,
+  createHmac,
   pbkdf2Sync,
   randomBytes,
   randomUUID,
@@ -19,11 +20,17 @@ import {
 } from "../src/auth/password.ts";
 
 const run = promisify(execFile);
+const testPasswordPepper = randomBytes(32).toString("base64");
+
+function pepperedKey(value, secret) {
+  return createHmac("sha256", secret).update(value).digest();
+}
 
 async function seedAdmin(persist, { email, password, name, verifier }) {
   const id = randomUUID();
   const now = new Date().toISOString();
-  const storedVerifier = verifier ?? (await createPasswordVerifier(password));
+  const storedVerifier =
+    verifier ?? (await createPasswordVerifier(password, testPasswordPepper));
   const sqlString = (value) => `'${value.replaceAll("'", "''")}'`;
   await run("wrangler", [
     "d1",
@@ -53,10 +60,19 @@ function legacyScryptVerifier(password) {
   return `scrypt-v1$${salt.toString("base64url")}$${hash.toString("base64url")}`;
 }
 
+function unpepperedPbkdf2Verifier(password) {
+  const salt = randomBytes(16);
+  const hash = pbkdf2Sync(password, salt, 10000, 32, "sha256");
+  return `pbkdf2-sha256-v1$10000$${salt.toString("base64url")}$${hash.toString("base64url")}`;
+}
+
 async function startLocalWorker(persist = false, bindings = {}) {
   const worker = await unstable_startWorker({
     config: "wrangler.jsonc",
-    bindings,
+    bindings: {
+      PASSWORD_PEPPER: { type: "secret_text", value: testPasswordPepper },
+      ...bindings,
+    },
     dev: { persist, server: { port: 0 }, inspector: { port: 0 } },
   });
   return {
@@ -813,13 +829,13 @@ test("collection record creation requires a live admin session for every collect
   ]) {
     assert.match(row.id, /^[a-f0-9-]{36}$/);
     const [format, iterations, salt, hash] = row.password_verifier.split("$");
-    assert.equal(format, "pbkdf2-sha256-v1");
+    assert.equal(format, "pbkdf2-sha256-pepper-v1");
     assert.equal(iterations, "10000");
     assert.equal(Buffer.from(salt, "base64url").length, 16);
     assert.equal(Buffer.from(hash, "base64url").length, 32);
     assert.ok(
       pbkdf2Sync(
-        password,
+        pepperedKey(password, testPasswordPepper),
         Buffer.from(salt, "base64url"),
         Number(iterations),
         32,
@@ -984,11 +1000,11 @@ test("legacy scrypt verifiers upgrade after a successful sign-in", async (t) => 
   assert.notEqual(stored.password_verifier, legacyVerifier);
   assert.equal(stored.updated_at, seeded.updated_at);
   const [format, iterations, salt, hash] = stored.password_verifier.split("$");
-  assert.equal(format, "pbkdf2-sha256-v1");
+  assert.equal(format, "pbkdf2-sha256-pepper-v1");
   assert.equal(iterations, "10000");
   assert.equal(
     pbkdf2Sync(
-      password,
+      pepperedKey(password, testPasswordPepper),
       Buffer.from(salt, "base64url"),
       Number(iterations),
       32,
@@ -996,11 +1012,73 @@ test("legacy scrypt verifiers upgrade after a successful sign-in", async (t) => 
     ).toString("base64url"),
     hash,
   );
-  assert.equal(await verifyPassword(password, stored.password_verifier), true);
   assert.equal(
-    await verifyPassword("wrong password", stored.password_verifier),
+    await verifyPassword(
+      password,
+      stored.password_verifier,
+      testPasswordPepper,
+    ),
+    true,
+  );
+  assert.equal(
+    await verifyPassword(
+      "wrong password",
+      stored.password_verifier,
+      testPasswordPepper,
+    ),
     false,
   );
+});
+
+test("password login fails closed when the configured pepper is too short", async (t) => {
+  const persist = await mkdtemp(join(tmpdir(), "stackwick-pepper-"));
+  t.after(() => rm(persist, { recursive: true, force: true }));
+  await applyLocalMigrations(persist);
+
+  const password = randomBytes(24).toString("base64url");
+  await seedAdmin(persist, {
+    email: "pepper@example.test",
+    password,
+    name: "Pepper Admin",
+    verifier: unpepperedPbkdf2Verifier(password),
+  });
+  const worker = await startLocalWorker(persist, {
+    PASSWORD_PEPPER: { type: "secret_text", value: "too-short" },
+  });
+  try {
+    const login = async (email) =>
+      worker.fetch(
+        new URL(
+          "/api/collections/__admins/auth-with-password",
+          await worker.url,
+        ),
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ email, password }),
+        },
+      );
+    for (const email of ["pepper@example.test", "unknown@example.test"]) {
+      const response = await login(email);
+      assert.equal(response.status, 503);
+      await assertError(response, "login_unavailable");
+    }
+  } finally {
+    await worker.dispose();
+  }
+
+  const { stdout } = await run("wrangler", [
+    "d1",
+    "execute",
+    "DB",
+    "--local",
+    "--persist-to",
+    persist,
+    "--json",
+    "--command",
+    "SELECT count(*) AS sessions FROM __sessions",
+  ]);
+  assert.equal(JSON.parse(stdout)[0].results[0].sessions, 0);
 });
 
 test("an admin can create a collection with one atomic schema save", async (t) => {
@@ -1978,7 +2056,13 @@ test("an admin can provision accounts in ordinary auth collections", async (t) =
   const [stored] = results;
   assert.equal(stored.email, "member@example.test");
   assert.equal(stored.internal_note, "Internal");
-  assert.ok(await verifyPassword(password, stored.password_verifier));
+  assert.ok(
+    await verifyPassword(
+      password,
+      stored.password_verifier,
+      testPasswordPepper,
+    ),
+  );
   assert.equal(sessions.length, expectedSessions.length);
   for (const {
     token_verifier: expectedVerifier,
@@ -3685,7 +3769,11 @@ test("an admin updates and deletes every collection's records through one API", 
   assert.equal(stored.members, 1);
   assert.equal(stored.admins, 1);
   assert.ok(
-    await verifyPassword(updatedMemberPassword, stored.password_verifier),
+    await verifyPassword(
+      updatedMemberPassword,
+      stored.password_verifier,
+      testPasswordPepper,
+    ),
   );
 });
 

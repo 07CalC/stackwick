@@ -47,9 +47,13 @@ export async function createAuthAccount(
   { credentials, values }: AccountCreateInput,
   rule: CompiledRecordRule,
   session: RequestSession | null,
+  passwordPepper: string | undefined,
 ): Promise<CreateRecordResult> {
   if (target.kind !== "auth") return { status: "missing" };
-  const verifier = await createPasswordVerifier(credentials.password);
+  const verifier = await createPasswordVerifier(
+    credentials.password,
+    passwordPepper,
+  );
   return insertCollectionRecord(db, target, values, rule, session, [
     ["email", credentials.email],
     ["password_verifier", verifier],
@@ -63,6 +67,7 @@ export async function updateAuthAccount(
   { credentials, changes }: AccountUpdateInput,
   rule: RecordPolicy,
   session: RequestSession | null,
+  passwordPepper: string | undefined,
 ): Promise<UpdateRecordResult> {
   if (target.kind !== "auth") return { status: "missing" };
   if (credentials.email !== undefined)
@@ -70,7 +75,7 @@ export async function updateAuthAccount(
   if (credentials.password !== undefined) {
     changes.push([
       "password_verifier",
-      await createPasswordVerifier(credentials.password),
+      await createPasswordVerifier(credentials.password, passwordPepper),
     ]);
   }
   return writeRecordUpdate(db, target, id, changes, rule, session);
