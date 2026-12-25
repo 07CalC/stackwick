@@ -70,6 +70,28 @@ test("collection definitions reject reserved names, invalid fields, and invalid 
   }
 });
 
+test("relation delete policies validate by field type and nullability", () => {
+  const parse = (field) =>
+    parseCollectionCreate({ ...request, fields: [field], indexes: [] });
+  const relation = { name: "owner", type: "relation", target: "users" };
+  assert.ok(parse(relation));
+  assert.deepEqual(
+    parse({ ...relation, onDelete: "restrict" }),
+    parse(relation),
+  );
+  assert.ok(parse({ ...relation, required: true, onDelete: "cascade" }));
+  assert.equal(
+    parse({ ...relation, required: true, onDelete: "setNull" }),
+    null,
+  );
+  assert.equal(parse({ ...relation, onDelete: "CASCADE" }), null);
+  assert.equal(parse({ ...relation, onDelete: null }), null);
+  assert.equal(
+    parse({ name: "owner", type: "text", onDelete: "restrict" }),
+    null,
+  );
+});
+
 test("editing field visibility changes only the catalog definition", () => {
   const current = parseCollectionCreate(request);
   assert.ok(current);

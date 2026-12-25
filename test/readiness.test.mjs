@@ -2538,7 +2538,7 @@ test("managed catalog fields protect storage columns and drop removed applicatio
   ]);
 });
 
-test("single-record relations preserve target access and restrict deletion", async (t) => {
+test("single-record relations preserve target access and apply foreign-key delete policies", async (t) => {
   const persist = await mkdtemp(join(tmpdir(), "stackwick-relations-"));
   t.after(() => rm(persist, { recursive: true, force: true }));
   await applyLocalMigrations(persist);
@@ -2623,6 +2623,7 @@ test("single-record relations preserve target access and restrict deletion", asy
     (
       await patchSchema("members", members, "member-view", "create-posts", {
         view: '@auth.collection = "members" && @record.id = @auth.id',
+        delete: '@auth.collection = "members" && @record.id = @auth.id',
       })
     ).status,
     200,
@@ -2707,7 +2708,12 @@ test("single-record relations preserve target access and restrict deletion", asy
     );
   }
 
-  const reviewer = { name: "reviewer", type: "relation", target: "members" };
+  const reviewer = {
+    name: "reviewer",
+    type: "relation",
+    target: "members",
+    onDelete: "setNull",
+  };
   const addReviewer = (field) =>
     patchSchema(
       "posts",
@@ -2723,6 +2729,39 @@ test("single-record relations preserve target access and restrict deletion", asy
   assert.equal(added.status, 200);
   const postWithReviewer = await send("GET", postPath, undefined, token);
   assert.equal((await postWithReviewer.json()).reviewer, null);
+  const charlie = await createMember("charlie@example.test");
+  const reviewed = await send(
+    "PATCH",
+    postPath,
+    { reviewer: charlie.id },
+    token,
+  );
+  assert.equal(reviewed.status, 200);
+  const beforeDelete = await reviewed.json();
+  const reviewerDelete = await send(
+    "DELETE",
+    `/members/records/${charlie.id}`,
+    undefined,
+    charlie.token,
+  );
+  assert.equal(reviewerDelete.status, 200);
+  const afterDelete = await send("GET", postPath, undefined, token);
+  assert.equal(afterDelete.status, 200);
+  assert.deepEqual(await afterDelete.json(), {
+    ...beforeDelete,
+    reviewer: null,
+  });
+
+  const changePolicy = await patchSchema(
+    "posts",
+    {
+      ...posts,
+      fields: [...posts.fields, { ...reviewer, onDelete: "cascade" }],
+    },
+    "change-reviewer-policy",
+    "add-reviewer",
+  );
+  assert.equal(changePolicy.status, 400);
   const retarget = await patchSchema(
     "posts",
     {
@@ -2772,7 +2811,7 @@ test("single-record relations preserve target access and restrict deletion", asy
             name: "copied_posts",
             fields: exportedPosts.fields.map((field) =>
               field.name === "author"
-                ? { ...field, target: "copied_members" }
+                ? { ...field, target: "copied_members", onDelete: "cascade" }
                 : field,
             ),
             indexes: [
@@ -2792,12 +2831,34 @@ test("single-record relations preserve target access and restrict deletion", asy
   assert.equal(restored.status, 200);
   assert.equal((await restored.json()).applied, true);
   const copied = await send("GET", "/copied_posts", undefined, token);
-  assert.equal(
+  assert.deepEqual(
     (await copied.json()).collection.fields.find(
       ({ name }) => name === "author",
-    ).target,
-    "copied_members",
+    ),
+    {
+      name: "author",
+      type: "relation",
+      required: false,
+      hidden: false,
+      target: "copied_members",
+      onDelete: "cascade",
+    },
   );
+  const exportedCopy = await send("GET", snapshotPath, undefined, token);
+  assert.equal(
+    (await exportedCopy.json()).collections
+      .find(({ name }) => name === "copied_posts")
+      .fields.find(({ name }) => name === "author").onDelete,
+    "cascade",
+  );
+  const copiedRules = await patchSchema(
+    "copied_members",
+    exportedMembers,
+    "copied-member-delete",
+    "restore-relations",
+    { delete: '@auth.collection = "copied_members" && @record.id = @auth.id' },
+  );
+  assert.equal(copiedRules.status, 200);
   const copiedMember = await send(
     "POST",
     "/copied_members/records",
@@ -2813,14 +2874,33 @@ test("single-record relations preserve target access and restrict deletion", asy
     token,
   );
   assert.equal(copiedPost.status, 201);
+  const copiedPostPath = `/copied_posts/records/${(await copiedPost.json()).id}`;
+  const copiedLogin = await send(
+    "POST",
+    "/copied_members/auth-with-password",
+    credentials,
+  );
+  assert.equal(copiedLogin.status, 200);
+  const copiedToken = (await copiedLogin.json()).token;
+  const directDelete = await send(
+    "DELETE",
+    copiedPostPath,
+    undefined,
+    copiedToken,
+  );
+  assert.equal(directDelete.status, 401);
+  await assertError(directDelete, "unauthorized");
   const copiedDelete = await send(
     "DELETE",
     `/copied_members/records/${copiedId}`,
     undefined,
-    token,
+    copiedToken,
   );
-  assert.equal(copiedDelete.status, 409);
-  await assertError(copiedDelete, "relation_conflict");
+  assert.equal(copiedDelete.status, 200);
+  assert.equal(
+    (await send("GET", copiedPostPath, undefined, token)).status,
+    404,
+  );
 });
 
 test("a portable schema imports atomically and preserves destination-only definitions", async (t) => {

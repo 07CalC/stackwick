@@ -21,6 +21,12 @@ const scalarTypes = {
   relation: "TEXT",
 } as const;
 
+const relationDeleteActions = {
+  restrict: "RESTRICT",
+  setNull: "SET NULL",
+  cascade: "CASCADE",
+} as const;
+
 interface FieldAttributes {
   name: string;
   required: boolean;
@@ -33,8 +39,12 @@ interface FieldAttributes {
 
 export type FieldDefinition = FieldAttributes &
   (
-    | { type: Exclude<FieldType, "relation">; target?: never }
-    | { type: "relation"; target: string }
+    | { type: Exclude<FieldType, "relation">; target?: never; onDelete?: never }
+    | {
+        type: "relation";
+        target: string;
+        onDelete?: "setNull" | "cascade";
+      }
   );
 
 interface IndexDefinition {
@@ -231,6 +241,7 @@ function parseField(input: unknown): FieldDefinition | null {
       "description",
       "generated",
       "target",
+      "onDelete",
     ])
   )
     return null;
@@ -242,6 +253,7 @@ function parseField(input: unknown): FieldDefinition | null {
     description,
     generated,
     target,
+    onDelete = "restrict",
   } = input;
   if (
     !isSchemaName(name) ||
@@ -263,6 +275,10 @@ function parseField(input: unknown): FieldDefinition | null {
   if (type === "relation") {
     if (
       !isSchemaName(target) ||
+      (onDelete !== "restrict" &&
+        onDelete !== "setNull" &&
+        onDelete !== "cascade") ||
+      (required && onDelete === "setNull") ||
       Object.hasOwn(input, "default") ||
       Object.hasOwn(input, "checks") ||
       generated !== undefined
@@ -274,10 +290,13 @@ function parseField(input: unknown): FieldDefinition | null {
       required,
       hidden,
       target,
+      // Keep legacy definitions equivalent to an explicit restrict policy.
+      ...(onDelete !== "restrict" && { onDelete }),
       ...(description !== undefined && { description }),
     };
   }
-  if (Object.hasOwn(input, "target")) return null;
+  if (Object.hasOwn(input, "target") || Object.hasOwn(input, "onDelete"))
+    return null;
   const field: FieldDefinition = {
     name,
     type: type as Exclude<FieldType, "relation">,
@@ -655,7 +674,7 @@ function compileColumn(field: FieldDefinition): string {
   const check = field.type === "boolean" ? ` CHECK (${name} IN (0, 1))` : "";
   const reference =
     field.type === "relation"
-      ? ` REFERENCES "${field.target}" ("id") ON DELETE RESTRICT`
+      ? ` REFERENCES "${field.target}" ("id") ON DELETE ${relationDeleteActions[field.onDelete ?? "restrict"]}`
       : "";
   return `${name} ${scalarTypes[field.type]}${required}${check}${reference}`;
 }
@@ -739,6 +758,7 @@ export function compileCollectionUpdate(
     if (
       previous.type !== field.type ||
       previous.target !== field.target ||
+      previous.onDelete !== field.onDelete ||
       previous.required !== field.required ||
       previous.generated !== field.generated ||
       (!isPasswordInputField(desired.kind, field.name) &&
