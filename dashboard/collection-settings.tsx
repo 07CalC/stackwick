@@ -25,14 +25,14 @@ import {
 export function CollectionSettings({
   collection,
   revision,
-  targets,
+  catalog,
   token,
   onClose,
   onApplied,
 }: {
   collection: Collection | null;
   revision: string;
-  targets: string[];
+  catalog: readonly Collection[];
   token: string;
   onClose: () => void;
   onApplied: (result: CollectionApply) => void;
@@ -63,8 +63,20 @@ export function CollectionSettings({
         !indexes.some((row) => row.existing && row.name === index.name),
     ) ?? [];
   const readOnly = collection?.isSystem ?? false;
+  const targets = catalog
+    .filter(({ isSystem }) => !isSystem)
+    .map(({ name }) => name);
   const availableTargets =
     name && !targets.includes(name) ? [...targets, name] : targets;
+  const ruleTarget = {
+    name,
+    kind,
+    fields: fields.map(({ field }) => field),
+    isSystem: readOnly,
+  };
+  const ruleCatalog = catalog.map((entry) =>
+    entry.name === name ? { ...entry, ...ruleTarget } : entry,
+  );
 
   const save = useMutation({
     gcTime: 0,
@@ -251,7 +263,12 @@ export function CollectionSettings({
         <div className="schema-readonly">
           <p>System collection settings are read-only.</p>
           {showRules ? (
-            <CollectionRulesEditor rules={rules} issues={[]} />
+            <CollectionRulesEditor
+              rules={rules}
+              issues={[]}
+              target={ruleTarget}
+              catalog={ruleCatalog}
+            />
           ) : (
             <>
               <h3>Fields</h3>
@@ -315,6 +332,8 @@ export function CollectionSettings({
               <CollectionRulesEditor
                 rules={rules}
                 issues={issues}
+                target={ruleTarget}
+                catalog={ruleCatalog}
                 onChange={(operation, source) => {
                   resetIssues();
                   setRules((previous) => ({

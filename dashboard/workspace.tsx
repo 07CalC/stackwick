@@ -237,9 +237,7 @@ function Workspace({ token, onExit }: { token: string; onExit: () => void }) {
         <CollectionSettings
           collection={settings.collection}
           revision={settings.revision}
-          targets={collections
-            .filter(({ isSystem }) => !isSystem)
-            .map(({ name }) => name)}
+          catalog={collections}
           token={token}
           onClose={() => setSettings(null)}
           onApplied={({ revision, collection }) => {
