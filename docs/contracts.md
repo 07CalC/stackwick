@@ -29,7 +29,7 @@ Record field checks use detail codes `required`, `invalid_type`, `not_allowed`, 
 | `400` | `invalid_json`, `invalid_collection`, `invalid_snapshot`, `invalid_rule`, `invalid_record`, `invalid_credentials`, `invalid_pagination` |
 | `401` | `unauthorized`, `invalid_credentials` |
 | `404` | `not_found`, `collection_not_found`, `record_not_found` |
-| `409` | `create_conflict`, `update_conflict`, `schema_conflict`, `last_admin` |
+| `409` | `create_conflict`, `update_conflict`, `schema_conflict`, `last_admin`, `relation_conflict` |
 | `413` | `payload_too_large` |
 | `500` | `internal_error` |
 | `503` | `not_ready`, `schema_unavailable`, `list_unavailable`, `view_unavailable`, `create_unavailable`, `update_unavailable`, `delete_unavailable`, `login_unavailable`, `identity_unavailable`, `logout_unavailable` |
@@ -84,6 +84,18 @@ Invalid bodies yield `400`. Unknown collections yield `404` for superusers and `
 
 `DELETE /api/collections/:collection/records/:id` applies the stored `delete` rule in the delete statement. An unset rule or a system collection requires a live superuser session. Live superusers bypass application rules. A successful deletion returns `200` with `{ "data": null, "error": null }`. Unknown collections yield `404` for superusers and `401` for other callers. Missing records and records denied by the `delete` rule both yield `404` with `record_not_found`. An overlapping schema save can yield `409` with `schema_conflict`. System collection invariants still apply, including preventing deletion of the last `__admins` record; that attempt yields `409` with `last_admin`.
 
+### Single-record relations
+
+An application collection can declare a `relation` field that points to one record in a non-system base or auth collection:
+
+```json
+{ "name": "author", "type": "relation", "target": "members", "required": true }
+```
+
+A relation accepts and returns a record ID as a nonempty string. A nullable relation accepts `null` to clear the link. Leaving a relation out of a record PATCH retains the current link without checking the target again. Record responses apply normal field visibility and return IDs without expanding the target records. API rules can compare relation IDs as text.
+
+When a write supplies a non-null relation ID, the Worker checks the target's `view` rule in the same D1 transaction as the write. A missing or inaccessible target yields the same `400` `invalid_record` with an `invalid_reference` detail on the relation field. D1 enforces the foreign key. Deleting a target still referenced by a record yields `409` `relation_conflict` without identifying the referencing records. To delete it, first clear, change, or remove the references through the normal API.
+
 ## Auth and superusers
 
 - A server-resolved session identifies an auth collection and a live account record. A session for the reserved system auth collection `__admins` grants superuser authority. Ordinary auth sessions are limited to their own account and session operations in v0.1.
@@ -125,6 +137,8 @@ Each definition includes `name`, `kind`, `fields`, `indexes`, and the boolean `i
 
 The Worker creates missing collections and adds compatible nullable fields and indexes to existing ones in one atomic save. Existing records and destination-only definitions are preserved. The response is `200` with `{ revision, applied: true }` after a write, or `{ revision, applied: false }` if the snapshot requires no changes. An unchanged import leaves the revision intact and uses no ledger entry. Invalid snapshots yield `400`. Conflicting definitions, stale revisions, and reused apply IDs yield `409`.
 
+Relation targets must exist in the destination catalog or in the same snapshot. The referencing collection may appear before the target. An unresolved target yields `400` `invalid_snapshot` with `invalid_relation_target`.
+
 ### Create a collection
 
 `POST /api/collections` requires an admin session and takes:
@@ -142,7 +156,7 @@ The Worker creates missing collections and adds compatible nullable fields and i
 
 Use `root` before the first runtime schema apply. A successful create returns `201` with the applied `collection` and its `revision`, which is the apply ID. Invalid definitions yield `400`. Names of collections, fields, and indexes use lowercase letters, digits, and underscores, starting with a letter. Reserved database and record names are rejected. Index names are unique within the database, and indexes can reference built-in or declared fields.
 
-Fields support `text`, `integer`, `real`, and `boolean`. Omitted `fields` or `indexes` are empty before injection. Field flags `required` and `hidden` and index flag `unique` default to `false` for application fields and indexes. A legacy `public` flag yields `400`.
+Fields support `text`, `integer`, `real`, `boolean`, and `relation`. Omitted `fields` or `indexes` are empty before injection. Field flags `required` and `hidden` and index flag `unique` default to `false` for application fields and indexes. A legacy `public` flag yields `400`.
 
 Application field attributes:
 
@@ -157,6 +171,8 @@ Application field attributes:
 
 Checks apply to non-null values on create and update. Defaults and checks are enforced by the Worker when converting a record request to stored values. The default `created_at` and `updated_at` fields use `onCreate` and `onCreateAndUpdate`, respectively.
 
+A `relation` requires `target` and uses the target's `id` column. It cannot declare `default`, `checks`, or `generated`. A target that is absent from the catalog and is not the collection being created yields `400` `invalid_collection` with `invalid_relation_target`. Relations can be indexed using the normal index definitions.
+
 Use `kind: "auth"` to create an account collection. The Worker creates private `email` and `password_verifier` columns and enforces email uniqueness within the collection. Auth collections reserve the field names `email`, `password`, and `password_verifier` for account operations; base collections may use those names for ordinary application fields. Catalog and snapshot definitions contain the managed and application fields and explicitly managed indexes.
 
 For a custom password policy, include `{ "name": "password", "type": "text", "required": true, "hidden": true, "checks": { "minLength": 12, "maxLength": 128 } }`. This definition accepts only length checks, with a positive minimum; it has no database column and cannot be indexed, referenced by API rules, or returned with records.
@@ -164,6 +180,8 @@ For a custom password policy, include `{ "name": "password", "type": "text", "re
 ### Update a collection
 
 `PATCH /api/collections/:collection` takes an apply `id`, the current `parentRevision`, and the complete edited `fields` and `indexes` arrays. `id` and auth collections' `email`, `password`, and `password_verifier` cannot be removed or redefined incompatibly. Existing fields may change `default`, `description`, and `hidden` where supported; omitting `hidden` preserves it. Changing the default affects future creates only. Existing field types, nullability, checks, and generation modes cannot be changed, except that non-system auth collections may update `password` length checks for future password writes. New fields must be nullable, with no backfill. This rule also applies to new generated fields.
+
+An existing relation's target cannot change. A new relation on an existing collection must be nullable, and its target must already exist. Adding or removing a relation applies its D1 foreign key together with the column and catalog update.
 
 Fields other than the protected ID and auth storage fields can be removed, including `created_at` and `updated_at`. Remove indexes that reference a dropped field in the same save; the Worker drops them before dropping the column. Removing an index by itself is unsupported. Rules must still compile against the resulting catalog; a save can clear or adjust a rule on the edited collection together with the field removal.
 

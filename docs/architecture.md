@@ -23,6 +23,8 @@ The shared collection record API dispatches auth account handling to the auth mo
 
 Record listing and lookup use one read path for all collection kinds. The catalog supplies the table, projection, and generated timestamp fields. The rule predicate applies before pagination. The Worker injects initial field definitions at creation, and migration `0010` supplies them to the bootstrap catalog. Generated timestamps can be removed. The records module always returns the protected `id`; the auth module owns protected credential fields.
 
+A single-record relation stores a target record ID. The Worker evaluates the target's view policy with the source write, and D1 foreign keys prevent dangling links and restrict target deletion. The schema compiler creates those constraints through the normal revision-checked schema apply.
+
 Password login (`auth-with-password`), `me`, and logout use the same auth collection lookup for every account. The catalog identifies the auth table and its visible fields. The session stays scoped to that table and account. Operator authorization checks for a live session in the reserved system collection.
 
 ## Local and hosted boundaries
