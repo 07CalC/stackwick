@@ -387,6 +387,7 @@ td .id-button {
   border-top: 1px solid var(--border);
   background: #fff;
 }
+.toolbar-actions .primary,
 .drawer-actions .primary {
   color: #fff;
   background: var(--accent);

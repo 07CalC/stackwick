@@ -28,6 +28,7 @@ export interface CollectionField {
   generated?: "onCreate" | "onCreateAndUpdate";
   description?: string;
   target?: string;
+  default?: RecordValue;
 }
 
 export type RecordValue = string | number | boolean | null;

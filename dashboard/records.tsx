@@ -23,6 +23,7 @@ export function Records({
 }) {
   const [page, setPage] = useState(1);
   const [record, setRecord] = useState<CollectionRecord | null>(null);
+  const [creating, setCreating] = useState(false);
   const client = useQueryClient();
   const path = `${collectionsPath}/${encodeURIComponent(collection.name)}/records`;
   const recordPages = ["records", collection.name];
@@ -42,13 +43,22 @@ export function Records({
           <span>Collections / </span>
           {collection.name}
         </h1>
-        <button
-          type="button"
-          onClick={() => result.refetch()}
-          disabled={result.isFetching}
-        >
-          Refresh
-        </button>
+        <div className="toolbar-actions">
+          <button
+            type="button"
+            onClick={() => result.refetch()}
+            disabled={result.isFetching}
+          >
+            Refresh
+          </button>
+          <button
+            type="button"
+            className="primary"
+            onClick={() => setCreating(true)}
+          >
+            New record
+          </button>
+        </div>
       </div>
       {result.isPending && (
         <p role="status" className="notice">
@@ -145,14 +155,18 @@ export function Records({
           </nav>
         </footer>
       )}
-      {record && (
-        <Inspector
+      {(record || creating) && (
+        <RecordDrawer
           collection={collection}
           record={record}
           token={token}
           path={path}
-          onClose={() => setRecord(null)}
+          onClose={() => {
+            setRecord(null);
+            setCreating(false);
+          }}
           onSaved={(saved) => {
+            setCreating(false);
             setRecord(saved);
             client.setQueriesData<RecordPage>(
               { queryKey: recordPages },
@@ -172,7 +186,7 @@ export function Records({
   );
 }
 
-function Inspector({
+function RecordDrawer({
   collection,
   record,
   path,
@@ -181,7 +195,7 @@ function Inspector({
   onSaved,
 }: {
   collection: Collection;
-  record: CollectionRecord;
+  record: CollectionRecord | null;
   path: string;
   token: string;
   onClose: () => void;
@@ -190,6 +204,11 @@ function Inspector({
   const dialog = useRef<HTMLDialogElement>(null);
   const [editing, setEditing] = useState(false);
   const [pending, setPending] = useState(false);
+  const heading = record
+    ? editing
+      ? "Edit record"
+      : "Inspect record"
+    : "New record";
   useEffect(() => {
     if (!dialog.current?.open) dialog.current?.showModal();
   }, []);
@@ -208,15 +227,15 @@ function Inspector({
           <p>{collection.name}</p>
           <h2
             id="record-heading"
-            key={String(editing)}
+            key={heading}
             ref={(node) => node?.focus()}
             tabIndex={-1}
           >
-            {editing ? "Edit record" : "Inspect record"}
+            {heading}
           </h2>
         </div>
         <div className="toolbar-actions">
-          {!editing && (
+          {record && !editing && (
             <button type="button" onClick={() => setEditing(true)}>
               Edit
             </button>
@@ -230,13 +249,15 @@ function Inspector({
           </button>
         </div>
       </header>
-      {editing ? (
+      {!record || editing ? (
         <RecordForm
           collection={collection}
           record={record}
           path={path}
           token={token}
-          onCancel={() => setEditing(false)}
+          onCancel={() =>
+            record ? setEditing(false) : dialog.current?.close()
+          }
           onPending={setPending}
           onSaved={(saved) => {
             onSaved(saved);

@@ -20,8 +20,9 @@ function editableFields(collection: Collection) {
   );
 }
 
-function initialValue(field: CollectionField, record: CollectionRecord) {
-  if (field.hidden || !Object.hasOwn(record, field.name)) return undefined;
+function initialValue(field: CollectionField, record: CollectionRecord | null) {
+  if (!record || field.hidden || !Object.hasOwn(record, field.name))
+    return undefined;
   const value = record[field.name];
   return value === null ? null : String(value);
 }
@@ -43,7 +44,7 @@ export function RecordForm({
   onPending,
 }: {
   collection: Collection;
-  record: CollectionRecord;
+  record: CollectionRecord | null;
   path: string;
   token: string;
   onSaved: (record: CollectionRecord) => void;
@@ -59,11 +60,14 @@ export function RecordForm({
   const save = useMutation({
     gcTime: 0,
     mutationFn: (body: Record<string, RecordValue>) =>
-      request<CollectionRecord>(`${path}/${encodeURIComponent(record.id)}`, {
-        token,
-        method: "PATCH",
-        body,
-      }),
+      request<CollectionRecord>(
+        record ? `${path}/${encodeURIComponent(record.id)}` : path,
+        {
+          token,
+          method: record ? "PATCH" : "POST",
+          body,
+        },
+      ),
   });
   const failure =
     save.error instanceof ApiError ? save.error.failure : undefined;
@@ -107,7 +111,7 @@ export function RecordForm({
       return [[name, number]];
     });
     setNumberErrors(invalid);
-    if (invalid.length || !values.length) return;
+    if (invalid.length || (record && !values.length)) return;
     onPending(true);
     try {
       const saved = await save.mutateAsync(Object.fromEntries(values));
@@ -134,7 +138,13 @@ export function RecordForm({
   return (
     <form className="record-form" onSubmit={submit}>
       <fieldset disabled={save.isPending}>
-        {fields.length === 0 && <p>No editable fields.</p>}
+        {fields.length === 0 && (
+          <p>
+            {record
+              ? "No editable fields."
+              : "This collection only has managed fields."}
+          </p>
+        )}
         {summary.length > 0 && (
           <ul className="errors" role="alert">
             {Array.from(
@@ -165,6 +175,7 @@ export function RecordForm({
               key={field.name}
               field={field}
               credential={credential}
+              creating={!record}
               value={value}
               messages={messages}
               onChange={(next) => setValue(field.name, next)}
@@ -184,9 +195,13 @@ export function RecordForm({
         <button
           type="submit"
           className="primary"
-          disabled={!changed || save.isPending}
+          disabled={(Boolean(record) && !changed) || save.isPending}
         >
-          {save.isPending ? "Saving…" : "Save changes"}
+          {save.isPending
+            ? "Saving…"
+            : record
+              ? "Save changes"
+              : "Create record"}
         </button>
       </footer>
     </form>
@@ -196,6 +211,7 @@ export function RecordForm({
 function RecordInput({
   field,
   credential,
+  creating,
   value,
   messages,
   onChange,
@@ -203,6 +219,7 @@ function RecordInput({
 }: {
   field: CollectionField;
   credential: boolean;
+  creating: boolean;
   value: string | null | undefined;
   messages: string[];
   onChange: (value: string | null | undefined) => void;
@@ -213,7 +230,13 @@ function RecordInput({
   const help = [
     description,
     target && `Record ID from ${target}.`,
-    hidden && "The current value is private. Leave untouched to keep it.",
+    !creating &&
+      hidden &&
+      "The current value is private. Leave untouched to keep it.",
+    creating &&
+      field.default !== undefined &&
+      `Default if omitted: ${JSON.stringify(field.default)}.`,
+    creating && required && field.default === undefined && "Required.",
   ]
     .filter(Boolean)
     .join(" ");
@@ -270,14 +293,17 @@ function RecordInput({
             Set to null
           </label>
         )}
-        {hidden && type === "text" && !credential && value === undefined && (
-          <button type="button" onClick={() => onChange("")}>
-            Set empty string
-          </button>
-        )}
+        {(creating || hidden) &&
+          type === "text" &&
+          !credential &&
+          value === undefined && (
+            <button type="button" onClick={() => onChange("")}>
+              Set empty string
+            </button>
+          )}
         {onReset && (
           <button type="button" onClick={onReset}>
-            Leave unchanged
+            {creating ? "Omit field" : "Leave unchanged"}
           </button>
         )}
       </div>
