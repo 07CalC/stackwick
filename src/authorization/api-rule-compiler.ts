@@ -77,7 +77,9 @@ export function compileApiRule(
   ): SqlExpression {
     const definition = entry.fields.find(({ name }) => name === field);
     const type =
-      field === "id" || definition?.type === "relation"
+      field === "id" ||
+      definition?.type === "relation" ||
+      definition?.type === "timestamp"
         ? "text"
         : definition?.type;
     if (

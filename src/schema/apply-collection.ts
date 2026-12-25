@@ -167,7 +167,7 @@ export async function updateCollection(
       fields: JSON.parse(current.fields),
       indexes: JSON.parse(current.indexes),
     },
-    { exactFields: true },
+    { exactFields: true, legacyTimestamps: true },
   );
   if (!applied) throw new Error("Invalid applied collection");
   const currentSchema = { ...desired, ...applied };
@@ -367,7 +367,7 @@ export async function importCollectionSnapshot(
           fields: entry.fields,
           indexes: entry.indexes,
         },
-        { exactFields: true },
+        { exactFields: true, legacyTimestamps: true },
       );
       if (!applied) throw new Error("Invalid applied collection");
       const update = compileCollectionUpdate(

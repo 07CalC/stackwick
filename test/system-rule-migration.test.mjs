@@ -38,14 +38,14 @@ test("migrations install only the fixed admin rules and preserve system protecti
       { name: "id", type: "text", required: true, hidden: false },
       {
         name: "created_at",
-        type: "text",
+        type: "timestamp",
         required: true,
         hidden: false,
         generated: "onCreate",
       },
       {
         name: "updated_at",
-        type: "text",
+        type: "timestamp",
         required: true,
         hidden: false,
         generated: "onCreateAndUpdate",

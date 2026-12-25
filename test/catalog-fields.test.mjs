@@ -1,11 +1,14 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { compileApiRule } from "../src/authorization/api-rule-compiler.ts";
 import {
   compileCollection,
   compileCollectionUpdate,
   parseCollectionCreate,
   parseCollectionUpdate,
 } from "../src/schema/collection-definition.ts";
+import { checkFieldValue } from "../src/schema/field-values.ts";
+import { parseCollectionSnapshotImport } from "../src/schema/snapshot.ts";
 
 test("timestamps are injected as generated fields and may be dropped", () => {
   const current = parseCollectionCreate({
@@ -43,18 +46,111 @@ test("timestamps are injected as generated fields and may be dropped", () => {
   );
 });
 
+test("timestamp fields support generated values, fixed defaults, and legacy snapshots", () => {
+  const now = "2026-12-25T10:15:00.000Z";
+  const definition = {
+    id: "create-events",
+    parentRevision: "root",
+    name: "events",
+    kind: "base",
+    fields: [
+      { name: "recorded_at", type: "timestamp", generated: "onCreate" },
+      { name: "seen_at", type: "timestamp", generated: "onCreateAndUpdate" },
+      {
+        name: "starts_at",
+        type: "timestamp",
+        default: now,
+        checks: { oneOf: [now] },
+      },
+    ],
+  };
+  const collection = parseCollectionCreate(definition);
+  assert.ok(collection);
+  assert.equal(
+    collection.fields.find(({ name }) => name === "created_at").type,
+    "timestamp",
+  );
+  assert.match(compileCollection(collection)[0], /"starts_at" TEXT/);
+  const manual = collection.fields.find(({ name }) => name === "starts_at");
+  assert.deepEqual(checkFieldValue(manual, now), []);
+  assert.equal(
+    checkFieldValue(manual, "2026-02-30T10:15:00.000Z")[0].code,
+    "invalid_type",
+  );
+  assert.equal(
+    checkFieldValue(manual, "2026-12-25T10:15:00.001Z")[0].code,
+    "not_allowed",
+  );
+
+  for (const field of [
+    { name: "recorded_at", type: "text", generated: "onCreate" },
+    {
+      name: "recorded_at",
+      type: "timestamp",
+      generated: "onCreate",
+      default: now,
+    },
+    { name: "recorded_at", type: "timestamp", checks: { minLength: 20 } },
+    { name: "recorded_at", type: "timestamp", default: "not a timestamp" },
+  ]) {
+    assert.equal(
+      parseCollectionCreate({ ...definition, fields: [field] }),
+      null,
+    );
+  }
+
+  const snapshot = parseCollectionSnapshotImport({
+    id: "restore-events",
+    parentRevision: "root",
+    snapshot: {
+      version: 1,
+      collections: [
+        {
+          name: collection.name,
+          kind: collection.kind,
+          indexes: collection.indexes,
+          fields: collection.fields.map((field) =>
+            field.generated ? { ...field, type: "text" } : field,
+          ),
+        },
+      ],
+    },
+  });
+  assert.deepEqual(snapshot?.collections[0].fields, collection.fields);
+  const context = {
+    operation: "list",
+    collection: collection.name,
+    catalog: [{ ...collection, isSystem: false }],
+  };
+  const source = `@record.starts_at = "${now}"`;
+  assert.deepEqual(
+    compileApiRule(source, context),
+    compileApiRule(source, {
+      ...context,
+      catalog: [
+        {
+          ...context.catalog[0],
+          fields: collection.fields.map((field) =>
+            field.name === "starts_at" ? { ...field, type: "text" } : field,
+          ),
+        },
+      ],
+    }),
+  );
+});
+
 const baseFields = [
   { name: "id", type: "text", required: true, hidden: false },
   {
     name: "created_at",
-    type: "text",
+    type: "timestamp",
     required: true,
     hidden: false,
     generated: "onCreate",
   },
   {
     name: "updated_at",
-    type: "text",
+    type: "timestamp",
     required: true,
     hidden: false,
     generated: "onCreateAndUpdate",

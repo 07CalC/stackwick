@@ -230,6 +230,8 @@ function RecordInput({
   const help = [
     description,
     target && `Record ID from ${target}.`,
+    type === "timestamp" &&
+      "Enter a UTC ISO timestamp, for example 2026-12-25T10:15:00.000Z.",
     !creating &&
       hidden &&
       "The current value is private. Leave untouched to keep it.",
@@ -273,7 +275,13 @@ function RecordInput({
       ) : (
         <input
           {...input}
-          type={credential ? name : type === "relation" ? "text" : "number"}
+          type={
+            credential
+              ? name
+              : type === "relation" || type === "timestamp"
+                ? "text"
+                : "number"
+          }
           autoComplete={
             name === "password" && credential ? "new-password" : "off"
           }

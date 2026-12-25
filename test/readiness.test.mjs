@@ -94,14 +94,14 @@ const builtInCatalogFields = [
   { name: "id", type: "text", required: true, hidden: false },
   {
     name: "created_at",
-    type: "text",
+    type: "timestamp",
     required: true,
     hidden: false,
     generated: "onCreate",
   },
   {
     name: "updated_at",
-    type: "text",
+    type: "timestamp",
     required: true,
     hidden: false,
     generated: "onCreateAndUpdate",

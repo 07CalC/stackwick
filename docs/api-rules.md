@@ -18,6 +18,8 @@ Keywords are lowercase. Collection and field names follow the catalog's identifi
 
 A rule must have boolean type. Boolean operators take boolean operands, with no truthiness. Equality compares matching scalar types; integers and reals can also be compared with each other. Ordering is numeric-only. Text equality is case-sensitive. There are no implicit string-to-number conversions.
 
+Timestamp fields are text in rule expressions, so they support text equality and null tests.
+
 Comparisons involving a null value produce unknown. Boolean operators use SQL's three-valued logic: `!unknown` is unknown, `false && unknown` is false, and `true || unknown` is true. Only a final true grants access. Use `is null` or `is not null` to test for null; reject a literal `null` in an ordinary comparison.
 
 ## Scopes

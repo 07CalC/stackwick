@@ -480,6 +480,10 @@ td .id-button {
 .schema-readonly h3 {
   margin: 0.5rem 0 0;
 }
+.checks-heading {
+  margin: 0.25rem 0 0;
+  font-size: 0.9rem;
+}
 .schema-row {
   border: 1px solid var(--border);
   border-radius: 6px;

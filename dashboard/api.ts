@@ -1,3 +1,9 @@
+import type {
+  FieldChecks,
+  FieldType,
+  FieldValue,
+} from "../src/schema/field-values.ts";
+
 interface ApiFailure {
   code: string;
   message: string[];
@@ -50,7 +56,7 @@ export interface CollectionApply {
 
 export interface CollectionField {
   name: string;
-  type: "text" | "integer" | "real" | "boolean" | "relation";
+  type: FieldType;
   required: boolean;
   hidden: boolean;
   generated?: "onCreate" | "onCreateAndUpdate";
@@ -58,16 +64,10 @@ export interface CollectionField {
   target?: string;
   onDelete?: "restrict" | "setNull" | "cascade";
   default?: RecordValue;
-  checks?: {
-    oneOf?: NonNullable<RecordValue>[];
-    min?: number;
-    max?: number;
-    minLength?: number;
-    maxLength?: number;
-  };
+  checks?: FieldChecks;
 }
 
-export type RecordValue = string | number | boolean | null;
+export type RecordValue = FieldValue;
 export type CollectionRecord = { id: string } & Record<string, RecordValue>;
 
 export interface RecordPage {

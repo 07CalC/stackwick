@@ -124,7 +124,7 @@ The Worker checks the `delete` rule for the record named in the request. D1 appl
 ## Schema ownership
 
 - `__collections` is the source of truth for the applied schema and for exports. `__migrations` records the ID and parent revision of each successful apply. Cloudflare bootstrap bookkeeping is separate.
-- The catalog stores `fields` and `indexes` as JSON arrays of structured definitions. Collection creation injects `id`, generated `created_at` and `updated_at`, and, for auth collections, `email`, `password_verifier`, and a catalog-only `password` input definition. Migration `0010` adds the storage definitions, and `0012` adds the password input definition. The `indexes` array describes explicitly managed indexes. Session storage stays outside the record catalog, and auth credential columns are excluded from writable record fields and record responses.
+- The catalog stores `fields` and `indexes` as JSON arrays of structured definitions. Collection creation injects `id`, generated `created_at` and `updated_at`, and, for auth collections, `email`, `password_verifier`, and a catalog-only `password` input definition. Migration `0010` adds the storage definitions, `0012` adds the password input definition, and `0013` changes existing generated timestamp definitions from `text` to `timestamp` without rewriting records. The `indexes` array describes explicitly managed indexes. Session storage stays outside the record catalog, and auth credential columns are excluded from writable record fields and record responses.
 - System collection metadata is read-only for every API caller, including superusers. After migration `0008`, the database also rejects edits, deletion, or replacement of system catalog rows. Migration `0009` initializes all five `__admins` rules once; a system definition change requires a versioned migration. This does not affect operations on records inside a system collection.
 - A schema export is a versioned JSON snapshot of application collection definitions, including their kinds, fields, and indexes. System collections come from bootstrap. Records, accounts, credentials, and sessions stay in their original instance.
 - An explicit admin save or snapshot import creates or updates schema in one request. For imports, compare the snapshot against the destination catalog and derive supported operations. Preserve destination-only collections, fields, and indexes. Reject definitions that conflict with existing schema. Supported operations create a base or auth collection, add a nullable field, or add an index. Direct schema edits can also remove application fields and their dependent indexes.
@@ -149,6 +149,8 @@ The Worker creates missing collections and adds compatible nullable fields and i
 
 Relation targets must exist in the destination catalog or in the same snapshot. The referencing collection may appear before the target. An unresolved target yields `400` `invalid_snapshot` with `invalid_relation_target`. Version 1 snapshots carry `setNull` and `cascade` in `onDelete`; a missing `onDelete` means `restrict`.
 
+Older version 1 snapshots that encode a generated timestamp as `text` are normalized to `timestamp` on import.
+
 ### Create a collection
 
 `POST /api/collections` requires an admin session and takes:
@@ -166,20 +168,22 @@ Relation targets must exist in the destination catalog or in the same snapshot. 
 
 Use `root` before the first runtime schema apply. A successful create returns `201` with the applied `collection` and its `revision`, which is the apply ID. Invalid definitions yield `400`. Names of collections, fields, and indexes use lowercase letters, digits, and underscores, starting with a letter. Reserved database and record names are rejected. Index names are unique within the database, and indexes can reference built-in or declared fields.
 
-Fields support `text`, `integer`, `real`, `boolean`, and `relation`. Omitted `fields` or `indexes` are empty before injection. Field flags `required` and `hidden` and index flag `unique` default to `false` for application fields and indexes. A legacy `public` flag yields `400`.
+Fields support `text`, `integer`, `real`, `boolean`, `timestamp`, and `relation`. Omitted `fields` or `indexes` are empty before injection. Field flags `required` and `hidden` and index flag `unique` default to `false` for application fields and indexes. A legacy `public` flag yields `400`.
 
 Application field attributes:
 
 | Attribute | Meaning |
 | --- | --- |
 | `default` | A scalar of the field's type, or `null` for a nullable field. It must pass all checks and applies only when a create request omits the field. Create rules see the resolved value. |
-| `checks.oneOf` | A nonempty array of distinct, non-null values of the field's type. |
+| `checks.oneOf` | A nonempty array of distinct, non-null values of the field's type. Not available on relations or generated timestamps. |
 | `checks.min`, `checks.max` | Inclusive numeric bounds; integers require safe integer bounds. |
 | `checks.minLength`, `checks.maxLength` | Inclusive text lengths in Unicode code points. |
 | `description` | Optional text for catalog consumers. |
-| `generated` | On a `text` field, `onCreate` assigns a UTC ISO timestamp on insert; `onCreateAndUpdate` also refreshes it on update. Cannot be combined with `default` or `checks`. |
+| `generated` | On a `timestamp` field, `onCreate` assigns the current UTC timestamp on insert; `onCreateAndUpdate` also refreshes it on update. Cannot be combined with a fixed `default` or `checks`. The dashboard offers these modes under **Default**. |
 
 Checks apply to non-null values on create and update. Defaults and checks are enforced by the Worker when converting a record request to stored values. The default `created_at` and `updated_at` fields use `onCreate` and `onCreateAndUpdate`, respectively.
+
+Timestamp record values and fixed defaults use canonical UTC ISO strings with milliseconds, such as `2026-12-25T10:15:00.000Z`. D1 stores them as `TEXT`, and API rules can compare them as text.
 
 A `relation` requires `target` and uses the target's `id` column. Only relations can declare `onDelete`; an explicit `restrict` is stored the same way as an omitted policy. A relation cannot declare `default`, `checks`, or `generated`. A target that is absent from the catalog and is not the collection being created yields `400` `invalid_collection` with `invalid_relation_target`. Relations can be indexed using the normal index definitions.
 

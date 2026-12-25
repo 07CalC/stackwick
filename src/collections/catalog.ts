@@ -8,6 +8,7 @@ import {
   type FieldDefinition,
   isCatalogTableName,
   isPrivateAuthField,
+  normalizeLegacyTimestamp,
   parseAppliedRecordFields,
 } from "../schema/collection-definition";
 import { currentSchemaRevisionSql } from "../schema/revision";
@@ -82,7 +83,9 @@ export async function readCollectionCatalog(
       name: row.name,
       kind: row.kind,
       isSystem: row.is_system === 1,
-      fields: JSON.parse(row.fields),
+      fields: (JSON.parse(row.fields) as Record<string, unknown>[]).map(
+        normalizeLegacyTimestamp,
+      ),
       indexes: JSON.parse(row.indexes),
       ...(Object.keys(rules).length > 0 && { rules }),
     });

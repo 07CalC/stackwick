@@ -6,7 +6,7 @@ import {
   parseCollectionDefinition,
   parseSchemaApplyIdentity,
   type SchemaApplyIdentity,
-} from "./collection-definition";
+} from "./collection-definition.ts";
 
 const snapshotVersion = 1;
 
@@ -96,6 +96,7 @@ export function parseCollectionSnapshotImport(
     }
     const collection = parseCollectionDefinition(definition, {
       exactFields: true,
+      legacyTimestamps: true,
       report: (issue) =>
         report?.({
           ...issue,

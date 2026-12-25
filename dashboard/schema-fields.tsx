@@ -1,4 +1,5 @@
 import type { Collection, CollectionField, CollectionIndex } from "./api";
+import { type ChecksDraft, checksDraft, SchemaChecks } from "./schema-checks";
 
 export interface SchemaIssue {
   field?: string;
@@ -11,7 +12,7 @@ export interface FieldDraft {
   existing: boolean;
   field: CollectionField;
   defaultText: string;
-  checksText: string;
+  checks: ChecksDraft;
 }
 
 export interface IndexDraft {
@@ -29,7 +30,7 @@ export function fieldDraft(field?: CollectionField): FieldDraft {
     field: field ?? { name: "", type: "text", required: false, hidden: false },
     defaultText:
       field?.default === undefined ? "" : JSON.stringify(field.default),
-    checksText: field?.checks ? JSON.stringify(field.checks) : "",
+    checks: checksDraft(field?.checks),
   };
 }
 
@@ -50,7 +51,14 @@ export function indexFields(index: IndexDraft) {
     .filter(Boolean);
 }
 
-const fieldTypes = ["text", "integer", "real", "boolean", "relation"] as const;
+const fieldTypes = [
+  "text",
+  "integer",
+  "real",
+  "boolean",
+  "timestamp",
+  "relation",
+] as const;
 
 export function IssueList({ issues }: { issues: SchemaIssue[] }) {
   return (
@@ -89,6 +97,9 @@ export function SchemaField({
     kind === "auth" &&
     ["email", "password", "password_verifier"].includes(field.name);
   const managed = existing && (field.name === "id" || auth);
+  const timestampDefault =
+    field.generated ??
+    (row.defaultText === "null" ? "null" : row.defaultText ? "fixed" : "");
   const setField = (change: Partial<CollectionField>) =>
     onChange({ ...row, field: { ...field, ...change } });
   return (
@@ -122,7 +133,7 @@ export function SchemaField({
                 onChange({
                   ...row,
                   defaultText: "",
-                  checksText: "",
+                  checks: checksDraft(),
                   field: {
                     ...field,
                     type,
@@ -203,28 +214,61 @@ export function SchemaField({
               </label>
             </>
           )}
-          {field.type === "text" && !managed && (
+          {field.type === "timestamp" && (
             <label>
-              Generated timestamp
+              Default
               <select
-                aria-label="Generated timestamp"
-                disabled={existing}
-                value={field.generated ?? ""}
+                aria-label="Default"
+                disabled={existing && Boolean(field.generated)}
+                value={timestampDefault}
                 onChange={(event) => {
-                  const generated = (event.target.value ||
-                    undefined) as CollectionField["generated"];
+                  const mode = event.target.value;
+                  const generated =
+                    mode === "onCreate" || mode === "onCreateAndUpdate"
+                      ? mode
+                      : undefined;
                   onChange({
                     ...row,
                     field: { ...field, generated },
-                    defaultText: "",
-                    checksText: "",
+                    defaultText:
+                      mode === "fixed"
+                        ? JSON.stringify("")
+                        : mode === "null"
+                          ? "null"
+                          : "",
+                    checks: generated ? checksDraft() : row.checks,
                   });
                 }}
               >
                 <option value="">None</option>
-                <option value="onCreate">On create</option>
-                <option value="onCreateAndUpdate">On create and update</option>
+                <option value="fixed">Fixed timestamp</option>
+                {(!field.required || timestampDefault === "null") && (
+                  <option value="null">Null</option>
+                )}
+                {(!existing || field.generated) && (
+                  <>
+                    <option value="onCreate">On create</option>
+                    <option value="onCreateAndUpdate">
+                      On create and update
+                    </option>
+                  </>
+                )}
               </select>
+            </label>
+          )}
+          {field.type === "timestamp" && timestampDefault === "fixed" && (
+            <label>
+              Default timestamp (UTC)
+              <input
+                placeholder="2026-12-25T10:15:00.000Z"
+                value={JSON.parse(row.defaultText) as string}
+                onChange={(event) =>
+                  onChange({
+                    ...row,
+                    defaultText: JSON.stringify(event.target.value),
+                  })
+                }
+              />
             </label>
           )}
         </div>
@@ -242,8 +286,8 @@ export function SchemaField({
         {field.type !== "relation" &&
           !field.generated &&
           (!managed || field.name === "password") && (
-            <div className="schema-grid">
-              {!managed && (
+            <>
+              {!managed && field.type !== "timestamp" && (
                 <label>
                   Default (JSON)
                   <input
@@ -255,18 +299,14 @@ export function SchemaField({
                   />
                 </label>
               )}
-              <label>
-                Checks (JSON)
-                <input
-                  placeholder='e.g. {"minLength": 3}'
-                  value={row.checksText}
-                  readOnly={existing && !auth}
-                  onChange={(event) =>
-                    onChange({ ...row, checksText: event.target.value })
-                  }
-                />
-              </label>
-            </div>
+              <SchemaChecks
+                type={field.type}
+                password={auth && field.name === "password"}
+                readOnly={existing && !(auth && field.name === "password")}
+                draft={row.checks}
+                onChange={(checks) => onChange({ ...row, checks })}
+              />
+            </>
           )}
         {!managed && (
           <button type="button" className="danger-outline" onClick={onRemove}>

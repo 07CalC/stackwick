@@ -1,4 +1,5 @@
-export type FieldType = "text" | "integer" | "real" | "boolean" | "relation";
+export type FieldType =
+  "text" | "integer" | "real" | "boolean" | "timestamp" | "relation";
 type NonNullScalar = string | number | boolean;
 export type FieldValue = NonNullScalar | null;
 
@@ -10,6 +11,15 @@ export interface FieldChecks {
   maxLength?: number;
 }
 
+export const fieldCheckKeys = {
+  text: ["oneOf", "minLength", "maxLength"],
+  integer: ["oneOf", "min", "max"],
+  real: ["oneOf", "min", "max"],
+  boolean: ["oneOf"],
+  timestamp: ["oneOf"],
+  relation: [],
+} as const satisfies Record<FieldType, readonly (keyof FieldChecks)[]>;
+
 export function isFieldScalar(
   type: FieldType,
   value: unknown,
@@ -17,6 +27,11 @@ export function isFieldScalar(
   switch (type) {
     case "text":
       return typeof value === "string";
+    case "timestamp": {
+      if (typeof value !== "string") return false;
+      const time = Date.parse(value);
+      return Number.isFinite(time) && new Date(time).toISOString() === value;
+    }
     case "relation":
       return typeof value === "string" && value.length > 0;
     case "integer":
@@ -50,6 +65,7 @@ export function checkFieldValue(
       real: "a finite number",
       boolean: "true or false",
       relation: "a non-empty record ID",
+      timestamp: "a UTC ISO timestamp (for example, 2026-12-25T10:15:00.000Z)",
     }[field.type];
     return [{ code: "invalid_type", message: `${label} must be ${expected}.` }];
   }

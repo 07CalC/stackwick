@@ -10,6 +10,7 @@ import {
   ruleOperations,
 } from "./api";
 import { CollectionRulesEditor } from "./collection-rules";
+import { serializeChecks } from "./schema-checks";
 import {
   type FieldDraft,
   fieldDraft,
@@ -179,10 +180,8 @@ export function CollectionSettings({
         `fields.${index}.default`,
         "Default",
       ),
-      checks: parseAttribute(
-        row.checksText,
-        `fields.${index}.checks`,
-        "Checks",
+      checks: serializeChecks(row.field.type, row.checks, (message) =>
+        invalid.push({ field: `fields.${index}.checks`, message }),
       ),
     }));
     setInputIssues(invalid);

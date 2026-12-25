@@ -8,6 +8,7 @@ import {
   type FieldChecks,
   type FieldType,
   type FieldValue,
+  fieldCheckKeys,
   isFieldScalar,
 } from "./field-values.ts";
 
@@ -18,6 +19,7 @@ const scalarTypes = {
   integer: "INTEGER",
   real: "REAL",
   boolean: "INTEGER",
+  timestamp: "TEXT",
   relation: "TEXT",
 } as const;
 
@@ -75,14 +77,14 @@ const builtInFieldDefinitions: readonly FieldDefinition[] = [
   { name: "id", type: "text", required: true, hidden: false },
   {
     name: "created_at",
-    type: "text",
+    type: "timestamp",
     required: true,
     hidden: false,
     generated: "onCreate",
   },
   {
     name: "updated_at",
-    type: "text",
+    type: "timestamp",
     required: true,
     hidden: false,
     generated: "onCreateAndUpdate",
@@ -120,7 +122,7 @@ function protectedCollectionFields(kind: CollectionDefinition["kind"]) {
 
 export function hasOnlyKeys(
   input: unknown,
-  keys: string[],
+  keys: readonly string[],
 ): input is Record<string, unknown> {
   return (
     typeof input === "object" &&
@@ -177,8 +179,7 @@ export function isCatalogTableName(name: string, isSystem: boolean): boolean {
 }
 
 function parseFieldChecks(type: FieldType, input: unknown): FieldChecks | null {
-  if (!hasOnlyKeys(input, ["oneOf", "min", "max", "minLength", "maxLength"]))
-    return null;
+  if (!hasOnlyKeys(input, fieldCheckKeys[type])) return null;
   const { oneOf, min, max, minLength, maxLength } = input;
   const checks: FieldChecks = {};
   if (oneOf !== undefined) {
@@ -197,12 +198,7 @@ function parseFieldChecks(type: FieldType, input: unknown): FieldChecks | null {
     ["max", max],
   ] as const) {
     if (value === undefined) continue;
-    if (
-      (type !== "integer" && type !== "real") ||
-      typeof value !== "number" ||
-      !isFieldScalar(type, value)
-    )
-      return null;
+    if (typeof value !== "number" || !isFieldScalar(type, value)) return null;
     checks[name] = value;
   }
   for (const [name, value] of [
@@ -211,7 +207,6 @@ function parseFieldChecks(type: FieldType, input: unknown): FieldChecks | null {
   ] as const) {
     if (value === undefined) continue;
     if (
-      type !== "text" ||
       typeof value !== "number" ||
       !Number.isSafeInteger(value) ||
       value < 0
@@ -229,7 +224,17 @@ function parseFieldChecks(type: FieldType, input: unknown): FieldChecks | null {
   return checks;
 }
 
-function parseField(input: unknown): FieldDefinition | null {
+export function normalizeLegacyTimestamp(field: Record<string, unknown>) {
+  return field.type === "text" &&
+    (field.generated === "onCreate" || field.generated === "onCreateAndUpdate")
+    ? { ...field, type: "timestamp" }
+    : field;
+}
+
+function parseField(
+  input: unknown,
+  legacyTimestamps: boolean,
+): FieldDefinition | null {
   if (
     !hasOnlyKeys(input, [
       "name",
@@ -254,7 +259,7 @@ function parseField(input: unknown): FieldDefinition | null {
     generated,
     target,
     onDelete = "restrict",
-  } = input;
+  } = legacyTimestamps ? normalizeLegacyTimestamp(input) : input;
   if (
     !isSchemaName(name) ||
     name === "rowid" ||
@@ -265,7 +270,7 @@ function parseField(input: unknown): FieldDefinition | null {
     typeof hidden !== "boolean" ||
     (description !== undefined && typeof description !== "string") ||
     (generated !== undefined &&
-      (type !== "text" ||
+      (type !== "timestamp" ||
         (generated !== "onCreate" && generated !== "onCreateAndUpdate") ||
         Object.hasOwn(input, "default") ||
         Object.hasOwn(input, "checks")))
@@ -317,11 +322,16 @@ function parseField(input: unknown): FieldDefinition | null {
   return field;
 }
 
+interface FieldParseOptions {
+  exactFields?: boolean;
+  legacyTimestamps?: boolean;
+  report?: ReportIssue;
+}
+
 function parseCatalogFields(
   kind: CollectionDefinition["kind"],
   fields: readonly unknown[],
-  exactFields: boolean,
-  report?: ReportIssue,
+  { exactFields = false, legacyTimestamps = false, report }: FieldParseOptions,
 ): FieldDefinition[] | null {
   const protectedFields = protectedCollectionFields(kind);
   const defaults = exactFields
@@ -340,7 +350,7 @@ function parseCatalogFields(
       "name" in definition
         ? definition.name
         : undefined;
-    const field = parseField(definition);
+    const field = parseField(definition, legacyTimestamps);
     const duplicate = typeof name === "string" && seen.has(name);
     if (typeof name === "string") seen.add(name);
     if (!field) {
@@ -443,7 +453,10 @@ export function parseAppliedRecordFields(
   kind: CollectionDefinition["kind"],
   fields: readonly unknown[],
 ): FieldDefinition[] {
-  const parsedFields = parseCatalogFields(kind, fields, true);
+  const parsedFields = parseCatalogFields(kind, fields, {
+    exactFields: true,
+    legacyTimestamps: true,
+  });
   if (!parsedFields) throw new Error("Invalid applied record field");
   return parsedFields;
 }
@@ -512,11 +525,9 @@ export function parseCollectionCreate(
 
 export function parseCollectionDefinition(
   input: unknown,
-  {
-    exactFields = false,
-    report,
-  }: { exactFields?: boolean; report?: ReportIssue } = {},
+  options: FieldParseOptions = {},
 ): CollectionDefinition | null {
+  const { report } = options;
   if (!hasOnlyKeys(input, ["name", "kind", "fields", "indexes"])) {
     report?.({
       code: "invalid_object",
@@ -558,7 +569,7 @@ export function parseCollectionDefinition(
 
   const parsedFields =
     validKind && Array.isArray(fields)
-      ? parseCatalogFields(kind, fields, exactFields, report)
+      ? parseCatalogFields(kind, fields, options)
       : null;
   // Without a valid field list, check index syntax without reporting missing columns.
   const fieldNames = parsedFields
