@@ -56,14 +56,14 @@ export function CollectionRulesEditor({
 }) {
   return (
     <section className="schema-group" aria-label="API rules">
-      <p className="muted">
+      <p className="field-help">
         Superusers bypass application rules. Leave a rule blank to keep the
         operation admin-only, or use <code>false</code> to deny other callers
         explicitly. <code>true</code> allows everyone, including anonymous
         callers.
       </p>
       {onChange && (
-        <p className="muted">
+        <p className="field-help">
           Type <code>@auth.</code>, <code>@record.</code>, or{" "}
           <code>exists(</code> for suggestions. Use ↑ or ↓ to select an option
           and Enter to insert it. Rules take effect when you save changes.
@@ -77,27 +77,29 @@ export function CollectionRulesEditor({
         const id = `rule-${operation}`;
         return (
           <fieldset
-            className="record-input rule-editor"
+            className="rule-card"
             key={operation}
             aria-label={`${operationLabels[operation]} rule editor`}
           >
             <div className="rule-heading">
               <label htmlFor={id}>{operationLabels[operation]} rule</label>
-              {onChange && (
-                <button
-                  type="button"
-                  disabled={!source.trim()}
-                  onClick={() => onChange(operation, "")}
-                >
-                  Admins only
-                </button>
-              )}
+              <div className="rule-actions">
+                <span className="rule-status" id={`${id}-state`}>
+                  {describeRule(source)}
+                </span>
+                {onChange && (
+                  <button
+                    type="button"
+                    disabled={!source.trim()}
+                    onClick={() => onChange(operation, "")}
+                  >
+                    Admins only
+                  </button>
+                )}
+              </div>
             </div>
-            <p className="muted" id={`${id}-help`}>
+            <p className="field-help" id={`${id}-help`}>
               {operationHelp[operation]}
-            </p>
-            <p className="rule-status" id={`${id}-state`}>
-              {describeRule(source)}
             </p>
             <RuleSourceInput
               id={id}

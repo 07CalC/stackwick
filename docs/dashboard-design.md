@@ -10,6 +10,15 @@ Stackwick is a developer console for inspecting and changing a running backend. 
 - **Show state and consequences.** Distinguish `null`, empty strings, absent fields, loading, and empty results. Keep drafts on save failure and show errors next to the relevant input, including rule compiler diagnostics. Make edits explicit; confirm destructive actions and identify the target in the confirmation.
 - **Stay close to the API.** Use the same-origin HTTP API and its terminology. Show system collection definitions as read-only. The server owns permissions and validation. Expose only capabilities the API supports.
 
+## Forms and drawers
+
+Use one form pattern across first-admin setup, records, collection settings, and snapshot import:
+
+- Right-side drawers keep the table in view, with a fixed header, optional tabs, a scrolling body, and footer actions aligned to the right. Delete confirmation and read-only system definitions use the same drawer frame.
+- Labels sit above compact controls. Field keys and types use monospace, optional help text sits directly below the control, and required fields carry an asterisk. Validation messages stay beside the field they affect.
+- Collection field and index rows are collapsible accordions. Their summaries show the name plus type, required, hidden, or unique badges so an operator can scan a schema without expanding every row. Validation checks stay grouped under each field.
+- Rule cards pair one source editor with its explanation and rule status. Save and cancel stay in the drawer footer so drafts change the backend only when saved.
+
 ## Workspace
 
 ```text

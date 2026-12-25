@@ -60,13 +60,20 @@ export function SignIn({ onSignIn }: { onSignIn: (session: Session) => void }) {
         <form key={String(setup)} onSubmit={submit}>
           <fieldset disabled={busy}>
             {setup && (
-              <label>
-                Name <input name="name" autoComplete="name" required />
-              </label>
+              <div className="field">
+                <label htmlFor="sign-in-name">Name</label>
+                <input
+                  id="sign-in-name"
+                  name="name"
+                  autoComplete="name"
+                  required
+                />
+              </div>
             )}
-            <label>
-              Email
+            <div className="field">
+              <label htmlFor="sign-in-email">Email</label>
               <input
+                id="sign-in-email"
                 name="email"
                 type="email"
                 autoComplete="username"
@@ -74,16 +81,17 @@ export function SignIn({ onSignIn }: { onSignIn: (session: Session) => void }) {
                 value={email}
                 onChange={(event) => setEmail(event.target.value)}
               />
-            </label>
-            <label>
-              Password
+            </div>
+            <div className="field">
+              <label htmlFor="sign-in-password">Password</label>
               <input
+                id="sign-in-password"
                 name="password"
                 type="password"
                 autoComplete={setup ? "new-password" : "current-password"}
                 required
               />
-            </label>
+            </div>
             {error && (
               <ul role="alert" className="errors">
                 {Array.from(new Set(messages ?? [error.message]), (message) => (
@@ -96,7 +104,7 @@ export function SignIn({ onSignIn }: { onSignIn: (session: Session) => void }) {
             </button>
             <button
               type="button"
-              className="quiet"
+              className="quiet sign-in-switch"
               onClick={() => {
                 setSetup(!setup);
                 setError(null);

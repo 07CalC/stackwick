@@ -102,29 +102,37 @@ export function SchemaField({
     (row.defaultText === "null" ? "null" : row.defaultText ? "fixed" : "");
   const setField = (change: Partial<CollectionField>) =>
     onChange({ ...row, field: { ...field, ...change } });
+  const nameId = `schema-field-name-${key}`;
+  const typeId = `schema-field-type-${key}`;
   return (
     <details className="schema-row" open={!existing || issues.length > 0}>
       <summary>
-        <code>{field.name || "Unnamed field"}</code>
-        <span>
-          {field.type} · {field.required ? "Required" : "Nullable"}
-          {field.hidden ? " · Hidden" : ""}
+        <span className="schema-summary-title">
+          <code>{field.name || "Unnamed field"}</code>
+        </span>
+        <span className="schema-summary-meta">
+          <span className="badge">{field.type}</span>
+          {field.required && <span className="badge positive">Required</span>}
+          {field.hidden && <span className="badge">Hidden</span>}
         </span>
       </summary>
       <div className="schema-row-body">
         <IssueList issues={issues} />
         <div className="schema-grid">
-          <label>
-            Field name{" "}
+          <div className="field">
+            <label htmlFor={nameId}>Field name</label>
             <input
+              id={nameId}
               value={field.name}
               readOnly={existing}
+              placeholder="e.g. title"
               onChange={(event) => setField({ name: event.target.value })}
             />
-          </label>
-          <label>
-            Field type
+          </div>
+          <div className="field">
+            <label htmlFor={typeId}>Field type</label>
             <select
+              id={typeId}
               aria-label="Field type"
               disabled={existing}
               value={field.type}
@@ -148,42 +156,19 @@ export function SchemaField({
                 <option key={type}>{type}</option>
               ))}
             </select>
-          </label>
-          <label className="inline-check">
-            <input
-              type="checkbox"
-              disabled={existing || !creating}
-              checked={field.required}
-              onChange={(event) => {
-                const required = event.target.checked;
-                setField({
-                  required,
-                  onDelete:
-                    required && field.onDelete === "setNull"
-                      ? "restrict"
-                      : field.onDelete,
-                });
-              }}
-            />{" "}
-            Required
-          </label>
-          <label className="inline-check">
-            <input
-              type="checkbox"
-              disabled={managed}
-              checked={field.hidden}
-              onChange={(event) => setField({ hidden: event.target.checked })}
-            />{" "}
-            Hidden
-          </label>
+          </div>
           {field.type === "relation" && (
             <>
-              <label>
-                Relation target
+              <div className="field">
+                <label htmlFor={`schema-field-target-${key}`}>
+                  Relation target
+                </label>
                 <input
+                  id={`schema-field-target-${key}`}
                   list={`targets-${key}`}
                   value={field.target ?? ""}
                   readOnly={existing}
+                  placeholder="Collection name"
                   onChange={(event) => setField({ target: event.target.value })}
                 />
                 <datalist id={`targets-${key}`}>
@@ -191,10 +176,13 @@ export function SchemaField({
                     <option key={target} value={target} />
                   ))}
                 </datalist>
-              </label>
-              <label>
-                On delete
+              </div>
+              <div className="field">
+                <label htmlFor={`schema-field-on-delete-${key}`}>
+                  On delete
+                </label>
                 <select
+                  id={`schema-field-on-delete-${key}`}
                   aria-label="On delete"
                   disabled={existing}
                   value={field.onDelete ?? "restrict"}
@@ -211,13 +199,16 @@ export function SchemaField({
                   )}
                   <option value="cascade">Delete referencing records</option>
                 </select>
-              </label>
+              </div>
             </>
           )}
           {field.type === "timestamp" && (
-            <label>
-              Default
+            <div className="field">
+              <label htmlFor={`schema-field-timestamp-default-${key}`}>
+                Default
+              </label>
               <select
+                id={`schema-field-timestamp-default-${key}`}
                 aria-label="Default"
                 disabled={existing && Boolean(field.generated)}
                 value={timestampDefault}
@@ -254,12 +245,15 @@ export function SchemaField({
                   </>
                 )}
               </select>
-            </label>
+            </div>
           )}
           {field.type === "timestamp" && timestampDefault === "fixed" && (
-            <label>
-              Default timestamp (UTC)
+            <div className="field">
+              <label htmlFor={`schema-field-timestamp-value-${key}`}>
+                Default timestamp (UTC)
+              </label>
               <input
+                id={`schema-field-timestamp-value-${key}`}
                 placeholder="2026-12-25T10:15:00.000Z"
                 value={JSON.parse(row.defaultText) as string}
                 onChange={(event) =>
@@ -269,35 +263,71 @@ export function SchemaField({
                   })
                 }
               />
-            </label>
+            </div>
           )}
         </div>
-        {!managed && (
-          <label>
-            Description{" "}
+        <div className="schema-options">
+          <label className="inline-check">
             <input
+              type="checkbox"
+              disabled={existing || !creating}
+              checked={field.required}
+              onChange={(event) => {
+                const required = event.target.checked;
+                setField({
+                  required,
+                  onDelete:
+                    required && field.onDelete === "setNull"
+                      ? "restrict"
+                      : field.onDelete,
+                });
+              }}
+            />{" "}
+            Required
+          </label>
+          <label className="inline-check">
+            <input
+              type="checkbox"
+              disabled={managed}
+              checked={field.hidden}
+              onChange={(event) => setField({ hidden: event.target.checked })}
+            />{" "}
+            Hidden
+          </label>
+        </div>
+        {!managed && (
+          <div className="field">
+            <label htmlFor={`schema-field-description-${key}`}>
+              Description
+            </label>
+            <input
+              id={`schema-field-description-${key}`}
+              placeholder="Help text shown with this field"
               value={field.description ?? ""}
               onChange={(event) =>
                 setField({ description: event.target.value || undefined })
               }
             />
-          </label>
+          </div>
         )}
         {field.type !== "relation" &&
           !field.generated &&
           (!managed || field.name === "password") && (
             <>
               {!managed && field.type !== "timestamp" && (
-                <label>
-                  Default (JSON)
+                <div className="field">
+                  <label htmlFor={`schema-field-default-${key}`}>
+                    Default (JSON)
+                  </label>
                   <input
+                    id={`schema-field-default-${key}`}
                     placeholder={'e.g. "draft"'}
                     value={row.defaultText}
                     onChange={(event) =>
                       onChange({ ...row, defaultText: event.target.value })
                     }
                   />
-                </label>
+                </div>
               )}
               <SchemaChecks
                 type={field.type}
@@ -309,9 +339,11 @@ export function SchemaField({
             </>
           )}
         {!managed && (
-          <button type="button" className="danger-outline" onClick={onRemove}>
-            {field.name ? `Remove ${field.name}` : "Remove field"}
-          </button>
+          <div className="schema-row-actions">
+            <button type="button" className="danger-outline" onClick={onRemove}>
+              {field.name ? `Remove ${field.name}` : "Remove field"}
+            </button>
+          </div>
         )}
       </div>
     </details>
@@ -329,51 +361,68 @@ export function SchemaIndex({
   onChange: (row: IndexDraft) => void;
   onRemove: () => void;
 }) {
+  const nameId = `schema-index-name-${row.key}`;
+  const fieldsId = `schema-index-fields-${row.key}`;
   return (
     <details className="schema-row" open={!row.existing || issues.length > 0}>
       <summary>
-        <code>{row.name || "Unnamed index"}</code>
-        <span>{row.unique ? "Unique" : "Index"}</span>
+        <span className="schema-summary-title">
+          <code>{row.name || "Unnamed index"}</code>
+        </span>
+        <span className="schema-summary-meta">
+          <span className="badge">{row.unique ? "Unique" : "Index"}</span>
+        </span>
       </summary>
       <div className="schema-row-body">
         <IssueList issues={issues} />
-        <label>
-          Index name{" "}
-          <input
-            readOnly={row.existing}
-            value={row.name}
-            onChange={(event) => onChange({ ...row, name: event.target.value })}
-          />
-        </label>
-        <label>
-          Index fields{" "}
-          <input
-            readOnly={row.existing}
-            placeholder="field_one, field_two"
-            value={row.fieldsText}
-            onChange={(event) =>
-              onChange({ ...row, fieldsText: event.target.value })
-            }
-          />
-        </label>
-        <p className="muted">
+        <div className="schema-grid">
+          <div className="field">
+            <label htmlFor={nameId}>Index name</label>
+            <input
+              id={nameId}
+              readOnly={row.existing}
+              value={row.name}
+              placeholder="e.g. idx_notes_title"
+              onChange={(event) =>
+                onChange({ ...row, name: event.target.value })
+              }
+            />
+          </div>
+          <div className="field">
+            <label htmlFor={fieldsId}>Index fields</label>
+            <input
+              id={fieldsId}
+              readOnly={row.existing}
+              placeholder="field_one, field_two"
+              value={row.fieldsText}
+              onChange={(event) =>
+                onChange({ ...row, fieldsText: event.target.value })
+              }
+            />
+          </div>
+        </div>
+        <p className="field-help">
           Enter field names in index order, separated by commas.
         </p>
-        <label className="inline-check">
-          <input
-            type="checkbox"
-            disabled={row.existing}
-            checked={row.unique}
-            onChange={(event) =>
-              onChange({ ...row, unique: event.target.checked })
-            }
-          />{" "}
-          Unique
-        </label>
+        <div className="schema-options">
+          <label className="inline-check">
+            <input
+              type="checkbox"
+              disabled={row.existing}
+              checked={row.unique}
+              onChange={(event) =>
+                onChange({ ...row, unique: event.target.checked })
+              }
+            />{" "}
+            Unique
+          </label>
+        </div>
         {!row.existing && (
-          <button type="button" onClick={onRemove}>
-            Remove index
-          </button>
+          <div className="schema-row-actions">
+            <button type="button" className="danger-outline" onClick={onRemove}>
+              Remove index
+            </button>
+          </div>
         )}
       </div>
     </details>

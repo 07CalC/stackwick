@@ -253,14 +253,14 @@ function RecordDrawer({
   return (
     <dialog
       ref={dialog}
-      className="drawer"
+      className="drawer record-drawer"
       aria-labelledby="record-heading"
       onClose={onClose}
       onCancel={(event) => {
         if (busy) event.preventDefault();
       }}
     >
-      <header>
+      <header className="drawer-header">
         <div>
           <p>{collection.name}</p>
           <h2
@@ -272,37 +272,32 @@ function RecordDrawer({
             {heading}
           </h2>
         </div>
-        <div className="toolbar-actions">
-          {record && !editing && !confirmDelete && (
-            <button type="button" onClick={() => setEditing(true)}>
-              Edit
-            </button>
-          )}
-          <button
-            type="button"
-            disabled={busy}
-            onClick={() => dialog.current?.close()}
-          >
-            Close
-          </button>
-        </div>
+        <button
+          type="button"
+          disabled={busy}
+          onClick={() => dialog.current?.close()}
+        >
+          Close
+        </button>
       </header>
       {record && confirmDelete ? (
         <>
-          <div className="notice delete-notice">
-            <p>
-              Delete record <code>{record.id}</code> from{" "}
-              <strong>{collection.name}</strong>?
-            </p>
-            <p>
-              This cannot be undone. Relation policies can block the deletion,
-              clear links, or also delete referencing records.
-            </p>
-            {remove.error && (
-              <p className="errors" role="alert">
-                {remove.error.message}
+          <div className="drawer-body confirm-body">
+            <div className="confirm-card">
+              <p>
+                Delete record <code>{record.id}</code> from{" "}
+                <strong>{collection.name}</strong>?
               </p>
-            )}
+              <p>
+                This cannot be undone. Relation policies can block the deletion,
+                clear links, or also delete referencing records.
+              </p>
+              {remove.error && (
+                <p className="errors" role="alert">
+                  {remove.error.message}
+                </p>
+              )}
+            </div>
           </div>
           <footer className="drawer-actions">
             <button
@@ -342,29 +337,38 @@ function RecordDrawer({
         />
       ) : (
         <>
-          <dl>
-            {collection.fields
-              .filter(({ hidden }) => !hidden)
-              .map(({ name, type }) => (
-                <div key={name}>
-                  <dt>
-                    <code>{name}</code>
-                    <span>{type}</span>
-                  </dt>
-                  <dd>
-                    {name === "id" ? (
-                      <CopyId id={record.id} />
-                    ) : (
-                      <Value
-                        value={
-                          Object.hasOwn(record, name) ? record[name] : undefined
-                        }
-                      />
-                    )}
-                  </dd>
-                </div>
-              ))}
-          </dl>
+          <div className="drawer-body record-view">
+            <table
+              className="record-preview"
+              aria-label={`${collection.name} record preview`}
+            >
+              <tbody>
+                {collection.fields
+                  .filter(({ hidden }) => !hidden)
+                  .map(({ name, type }) => (
+                    <tr key={name}>
+                      <th scope="row">
+                        <code>{name}</code>
+                        <span>{type}</span>
+                      </th>
+                      <td>
+                        {name === "id" ? (
+                          <CopyId id={record.id} />
+                        ) : (
+                          <Value
+                            value={
+                              Object.hasOwn(record, name)
+                                ? record[name]
+                                : undefined
+                            }
+                          />
+                        )}
+                      </td>
+                    </tr>
+                  ))}
+              </tbody>
+            </table>
+          </div>
           <footer className="drawer-actions">
             <button
               type="button"
@@ -372,6 +376,13 @@ function RecordDrawer({
               onClick={() => setConfirmDelete(true)}
             >
               Delete record
+            </button>
+            <button
+              type="button"
+              className="primary"
+              onClick={() => setEditing(true)}
+            >
+              Edit record
             </button>
           </footer>
         </>

@@ -215,16 +215,16 @@ export function CollectionSettings({
   return (
     <dialog
       ref={dialog}
-      className="drawer"
+      className="drawer collection-drawer"
       aria-labelledby="collection-heading"
       onClose={onClose}
       onCancel={(event) => {
         if (save.isPending) event.preventDefault();
       }}
     >
-      <header>
+      <header className="drawer-header">
         <div>
-          {collection && <p>{collection.name}</p>}
+          {collection && <p>Collection</p>}
           <h2 id="collection-heading">
             {collection ? "Collection settings" : "New collection"}
           </h2>
@@ -238,10 +238,7 @@ export function CollectionSettings({
         </button>
       </header>
       {collection && (
-        <nav
-          className="settings-sections"
-          aria-label="Collection settings sections"
-        >
+        <nav className="drawer-tabs" aria-label="Collection settings sections">
           <button
             type="button"
             aria-pressed={!showRules}
@@ -259,8 +256,10 @@ export function CollectionSettings({
         </nav>
       )}
       {readOnly ? (
-        <div className="schema-readonly">
-          <p>System collection settings are read-only.</p>
+        <div className="drawer-body schema-readonly">
+          <p className="field-help">
+            System collection settings are read-only.
+          </p>
           {showRules ? (
             <CollectionRulesEditor
               rules={rules}
@@ -270,49 +269,53 @@ export function CollectionSettings({
             />
           ) : (
             <>
-              <h3>Fields</h3>
-              <table aria-label="Fields">
-                <thead>
-                  <tr>
-                    <th scope="col">Name</th>
-                    <th scope="col">Type</th>
-                    <th scope="col">Attributes</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {fields.map(({ field }) => (
-                    <tr key={field.name}>
-                      <td>
-                        <code>{field.name}</code>
-                      </td>
-                      <td>{field.type}</td>
-                      <td>
-                        {[
-                          field.required ? "Required" : "Nullable",
-                          field.hidden && "Hidden",
-                          field.generated,
-                          field.checks && JSON.stringify(field.checks),
-                        ]
-                          .filter(Boolean)
-                          .join(" · ")}
-                      </td>
+              <section className="readonly-section">
+                <h3>Fields</h3>
+                <table aria-label="Fields">
+                  <thead>
+                    <tr>
+                      <th scope="col">Name</th>
+                      <th scope="col">Type</th>
+                      <th scope="col">Attributes</th>
                     </tr>
-                  ))}
-                </tbody>
-              </table>
-              <h3>Indexes</h3>
-              {indexes.length ? (
-                <ul>
-                  {indexes.map((index) => (
-                    <li key={index.key}>
-                      <code>{index.name}</code> ({index.fieldsText})
-                      {index.unique ? " · Unique" : ""}
-                    </li>
-                  ))}
-                </ul>
-              ) : (
-                <p>No managed indexes.</p>
-              )}
+                  </thead>
+                  <tbody>
+                    {fields.map(({ field }) => (
+                      <tr key={field.name}>
+                        <td>
+                          <code>{field.name}</code>
+                        </td>
+                        <td>{field.type}</td>
+                        <td>
+                          {[
+                            field.required ? "Required" : "Nullable",
+                            field.hidden && "Hidden",
+                            field.generated,
+                            field.checks && JSON.stringify(field.checks),
+                          ]
+                            .filter(Boolean)
+                            .join(" · ")}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </section>
+              <section className="readonly-section">
+                <h3>Indexes</h3>
+                {indexes.length ? (
+                  <ul>
+                    {indexes.map((index) => (
+                      <li key={index.key}>
+                        <code>{index.name}</code> ({index.fieldsText})
+                        {index.unique ? " · Unique" : ""}
+                      </li>
+                    ))}
+                  </ul>
+                ) : (
+                  <p className="field-help">No managed indexes.</p>
+                )}
+              </section>
             </>
           )}
         </div>
@@ -321,7 +324,7 @@ export function CollectionSettings({
           <fieldset disabled={save.isPending}>
             <IssueList issues={summary} />
             {save.error instanceof ApiError && save.error.status === 409 && (
-              <p className="muted">
+              <p className="field-help">
                 If the schema changed, close this drawer, refresh the
                 collections, and review the current definitions before saving
                 again.
@@ -343,39 +346,44 @@ export function CollectionSettings({
               />
             )}
             <div className="schema-tab-panel" hidden={showRules}>
-              <div className="schema-grid">
-                <label>
-                  Collection name{" "}
-                  <input
-                    required
-                    value={name}
-                    readOnly={Boolean(collection)}
-                    onChange={(event) => {
-                      resetIssues();
-                      setName(event.target.value);
-                    }}
-                  />
-                </label>
-                <label>
-                  Collection kind{" "}
-                  <select
-                    aria-label="Collection kind"
-                    value={kind}
-                    disabled={Boolean(collection)}
-                    onChange={(event) => {
-                      resetIssues();
-                      setKind(event.target.value as Collection["kind"]);
-                    }}
-                  >
-                    <option value="base">Base</option>
-                    <option value="auth">Auth</option>
-                  </select>
-                </label>
-              </div>
+              <section className="schema-group" aria-label="Collection">
+                <h3>Collection</h3>
+                <div className="schema-grid">
+                  <div className="field">
+                    <label htmlFor="collection-name">Name</label>
+                    <input
+                      id="collection-name"
+                      required
+                      value={name}
+                      readOnly={Boolean(collection)}
+                      onChange={(event) => {
+                        resetIssues();
+                        setName(event.target.value);
+                      }}
+                    />
+                  </div>
+                  <div className="field">
+                    <label htmlFor="collection-kind">Kind</label>
+                    <select
+                      id="collection-kind"
+                      aria-label="Collection kind"
+                      value={kind}
+                      disabled={Boolean(collection)}
+                      onChange={(event) => {
+                        resetIssues();
+                        setKind(event.target.value as Collection["kind"]);
+                      }}
+                    >
+                      <option value="base">Base</option>
+                      <option value="auth">Auth</option>
+                    </select>
+                  </div>
+                </div>
+              </section>
               <section className="schema-group" aria-label="Fields">
                 <h3>Fields</h3>
                 {!collection && (
-                  <p className="muted">
+                  <p className="field-help">
                     The server adds managed fields when you create the
                     collection.
                   </p>
@@ -394,6 +402,7 @@ export function CollectionSettings({
                 ))}
                 <button
                   type="button"
+                  className="add-secondary"
                   onClick={() => {
                     resetIssues();
                     setFields((previous) => [...previous, fieldDraft()]);
@@ -420,6 +429,7 @@ export function CollectionSettings({
                 ))}
                 <button
                   type="button"
+                  className="add-secondary"
                   onClick={() => {
                     resetIssues();
                     setIndexes((previous) => [...previous, indexDraft()]);

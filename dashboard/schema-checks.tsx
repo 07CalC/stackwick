@@ -1,3 +1,4 @@
+import { useId } from "react";
 import {
   type FieldChecks,
   type FieldType,
@@ -86,43 +87,49 @@ export function SchemaChecks({
   draft: ChecksDraft;
   onChange: (draft: ChecksDraft) => void;
 }) {
+  const id = useId();
   const checks: readonly (keyof FieldChecks)[] = fieldCheckKeys[type];
   if (!checks.length) return null;
   const bounds = checks.filter((check): check is Bound => check !== "oneOf");
   const numeric = type === "integer" || type === "real";
   return (
-    <div className="schema-group">
+    <div className="schema-subsection">
       <h4 className="checks-heading">Validation checks</h4>
       {bounds.length > 0 && (
         <div className="schema-grid">
-          {bounds.map((bound) => (
-            <label key={bound}>
-              {boundLabels[bound]}
-              <input
-                type="number"
-                step={type === "real" ? "any" : 1}
-                min={type === "text" ? 0 : undefined}
-                readOnly={readOnly}
-                value={draft.bounds[bound] ?? ""}
-                onChange={(event) =>
-                  onChange({
-                    ...draft,
-                    bounds: { ...draft.bounds, [bound]: event.target.value },
-                  })
-                }
-              />
-            </label>
-          ))}
+          {bounds.map((bound) => {
+            const inputId = `${id}-${bound}`;
+            return (
+              <div className="field" key={bound}>
+                <label htmlFor={inputId}>{boundLabels[bound]}</label>
+                <input
+                  id={inputId}
+                  type="number"
+                  step={type === "real" ? "any" : 1}
+                  min={type === "text" ? 0 : undefined}
+                  readOnly={readOnly}
+                  value={draft.bounds[bound] ?? ""}
+                  onChange={(event) =>
+                    onChange({
+                      ...draft,
+                      bounds: { ...draft.bounds, [bound]: event.target.value },
+                    })
+                  }
+                />
+              </div>
+            );
+          })}
         </div>
       )}
       {!password && checks.includes("oneOf") && (
-        <div className="schema-group">
-          <p className="muted">
-            Allowed values {type === "timestamp" ? "(UTC ISO timestamps)" : ""}.
-            Leave empty to allow any value of this type.
+        <div className="schema-subsection">
+          <p className="field-help">
+            Allowed values
+            {type === "timestamp" ? " (UTC ISO timestamps)" : ""}. Leave empty
+            to allow any value of this type.
           </p>
           {type === "boolean" ? (
-            <div className="field-options">
+            <div className="schema-options">
               {["true", "false"].map((value) => (
                 <label className="inline-check" key={value}>
                   <input
@@ -148,48 +155,53 @@ export function SchemaChecks({
             </div>
           ) : (
             <>
-              {draft.allowed.map((entry, index) => (
-                <div className="field-options" key={entry.key}>
-                  <label>
-                    Allowed value {index + 1}
-                    <input
-                      type={numeric ? "number" : "text"}
-                      step={type === "real" ? "any" : 1}
-                      readOnly={readOnly}
-                      value={entry.value}
-                      onChange={(event) =>
-                        onChange({
-                          ...draft,
-                          allowed: draft.allowed.map((item) =>
-                            item.key === entry.key
-                              ? { ...item, value: event.target.value }
-                              : item,
-                          ),
-                        })
-                      }
-                    />
-                  </label>
-                  {!readOnly && (
-                    <button
-                      type="button"
-                      aria-label={`Remove allowed value ${index + 1}`}
-                      onClick={() =>
-                        onChange({
-                          ...draft,
-                          allowed: draft.allowed.filter(
-                            ({ key }) => key !== entry.key,
-                          ),
-                        })
-                      }
-                    >
-                      Remove
-                    </button>
-                  )}
-                </div>
-              ))}
+              {draft.allowed.map((entry, index) => {
+                const inputId = `${id}-allowed-${entry.key}`;
+                return (
+                  <div className="allowed-value" key={entry.key}>
+                    <div className="field">
+                      <label htmlFor={inputId}>Allowed value {index + 1}</label>
+                      <input
+                        id={inputId}
+                        type={numeric ? "number" : "text"}
+                        step={type === "real" ? "any" : 1}
+                        readOnly={readOnly}
+                        value={entry.value}
+                        onChange={(event) =>
+                          onChange({
+                            ...draft,
+                            allowed: draft.allowed.map((item) =>
+                              item.key === entry.key
+                                ? { ...item, value: event.target.value }
+                                : item,
+                            ),
+                          })
+                        }
+                      />
+                    </div>
+                    {!readOnly && (
+                      <button
+                        type="button"
+                        aria-label={`Remove allowed value ${index + 1}`}
+                        onClick={() =>
+                          onChange({
+                            ...draft,
+                            allowed: draft.allowed.filter(
+                              ({ key }) => key !== entry.key,
+                            ),
+                          })
+                        }
+                      >
+                        Remove
+                      </button>
+                    )}
+                  </div>
+                );
+              })}
               {!readOnly && (
                 <button
                   type="button"
+                  className="add-secondary"
                   onClick={() =>
                     onChange({
                       ...draft,

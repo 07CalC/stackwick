@@ -147,13 +147,6 @@ export function RecordForm({
   return (
     <form className="record-form" onSubmit={submit}>
       <fieldset disabled={save.isPending}>
-        {fields.length === 0 && (
-          <p>
-            {record
-              ? "No editable fields."
-              : "This collection only has managed fields."}
-          </p>
-        )}
         {summary.length > 0 && (
           <ul className="errors" role="alert">
             {Array.from(
@@ -164,38 +157,48 @@ export function RecordForm({
             )}
           </ul>
         )}
-        {fields.map((field) => {
-          const initial = initialValue(field, record);
-          const credential = isCredential(collection, field);
-          const changedValue = drafted(field.name);
-          const value = changedValue === undefined ? initial : changedValue;
-          const messages = issues
-            .filter(({ field: name }) => name === field.name)
-            .map(({ message }) => message);
-          if (numberErrors.includes(field.name)) {
-            messages.push(
-              field.type === "integer"
-                ? "Enter a safe whole number."
-                : "Enter a finite number.",
-            );
-          }
-          return (
-            <RecordInput
-              key={field.name}
-              field={field}
-              credential={credential}
-              creating={!record}
-              value={value}
-              messages={messages}
-              onChange={(next) => setValue(field.name, next)}
-              onReset={
-                changedValue !== undefined
-                  ? () => setValue(field.name, undefined)
-                  : undefined
+        {fields.length === 0 ? (
+          <p className="muted">
+            {record
+              ? "No editable fields."
+              : "This collection only has managed fields."}
+          </p>
+        ) : (
+          <div className="record-fields">
+            {fields.map((field) => {
+              const initial = initialValue(field, record);
+              const credential = isCredential(collection, field);
+              const changedValue = drafted(field.name);
+              const value = changedValue === undefined ? initial : changedValue;
+              const messages = issues
+                .filter(({ field: name }) => name === field.name)
+                .map(({ message }) => message);
+              if (numberErrors.includes(field.name)) {
+                messages.push(
+                  field.type === "integer"
+                    ? "Enter a safe whole number."
+                    : "Enter a finite number.",
+                );
               }
-            />
-          );
-        })}
+              return (
+                <RecordInput
+                  key={field.name}
+                  field={field}
+                  credential={credential}
+                  creating={!record}
+                  value={value}
+                  messages={messages}
+                  onChange={(next) => setValue(field.name, next)}
+                  onReset={
+                    changedValue !== undefined
+                      ? () => setValue(field.name, undefined)
+                      : undefined
+                  }
+                />
+              );
+            })}
+          </div>
+        )}
       </fieldset>
       <footer className="drawer-actions">
         <button type="button" disabled={save.isPending} onClick={onCancel}>
@@ -261,69 +264,90 @@ function RecordInput({
     disabled: value === null,
     value: value ?? "",
   };
+  const options =
+    (!required && !credential) ||
+    ((creating || hidden) &&
+      type === "text" &&
+      !credential &&
+      value === undefined) ||
+    Boolean(onReset);
   return (
     <div className="record-input">
-      <label htmlFor={id}>{name}</label>
+      <div className="field">
+        <label htmlFor={id}>
+          <span className="field-label-main">
+            {name}
+            {required && (
+              <span className="required-mark" aria-hidden="true">
+                *
+              </span>
+            )}
+          </span>
+          <span className="field-meta">{type}</span>
+        </label>
+        {type === "boolean" ? (
+          <select {...input} onChange={(event) => onChange(event.target.value)}>
+            <option value="">—</option>
+            <option value="true">True</option>
+            <option value="false">False</option>
+          </select>
+        ) : type === "text" && !credential ? (
+          <textarea
+            {...input}
+            rows={2}
+            onChange={(event) => onChange(event.target.value)}
+          />
+        ) : (
+          <input
+            {...input}
+            type={
+              credential
+                ? name
+                : type === "relation" || type === "timestamp"
+                  ? "text"
+                  : "number"
+            }
+            autoComplete={
+              name === "password" && credential ? "new-password" : "off"
+            }
+            step={type === "integer" ? 1 : "any"}
+            onChange={(event) => onChange(event.target.value)}
+          />
+        )}
+      </div>
       {help && (
-        <p id={`${id}-help`} className="muted">
+        <p id={`${id}-help`} className="field-help">
           {help}
         </p>
       )}
-      {type === "boolean" ? (
-        <select {...input} onChange={(event) => onChange(event.target.value)}>
-          <option value="">—</option>
-          <option value="true">True</option>
-          <option value="false">False</option>
-        </select>
-      ) : type === "text" && !credential ? (
-        <textarea
-          {...input}
-          rows={2}
-          onChange={(event) => onChange(event.target.value)}
-        />
-      ) : (
-        <input
-          {...input}
-          type={
-            credential
-              ? name
-              : type === "relation" || type === "timestamp"
-                ? "text"
-                : "number"
-          }
-          autoComplete={
-            name === "password" && credential ? "new-password" : "off"
-          }
-          step={type === "integer" ? 1 : "any"}
-          onChange={(event) => onChange(event.target.value)}
-        />
-      )}
-      <div className="field-options">
-        {!required && !credential && (
-          <label>
-            <input
-              type="checkbox"
-              aria-label={`Set ${name} to null`}
-              checked={value === null}
-              onChange={(event) => onChange(event.target.checked ? null : "")}
-            />
-            Set to null
-          </label>
-        )}
-        {(creating || hidden) &&
-          type === "text" &&
-          !credential &&
-          value === undefined && (
-            <button type="button" onClick={() => onChange("")}>
-              Set empty string
+      {options && (
+        <div className="field-options">
+          {!required && !credential && (
+            <label>
+              <input
+                type="checkbox"
+                aria-label={`Set ${name} to null`}
+                checked={value === null}
+                onChange={(event) => onChange(event.target.checked ? null : "")}
+              />
+              Set to null
+            </label>
+          )}
+          {(creating || hidden) &&
+            type === "text" &&
+            !credential &&
+            value === undefined && (
+              <button type="button" onClick={() => onChange("")}>
+                Set empty string
+              </button>
+            )}
+          {onReset && (
+            <button type="button" onClick={onReset}>
+              {creating ? "Omit field" : "Leave unchanged"}
             </button>
           )}
-        {onReset && (
-          <button type="button" onClick={onReset}>
-            {creating ? "Omit field" : "Leave unchanged"}
-          </button>
-        )}
-      </div>
+        </div>
+      )}
       {messages.length > 0 && (
         <ul id={`${id}-errors`} role="alert" className="errors">
           {Array.from(new Set(messages), (message) => (

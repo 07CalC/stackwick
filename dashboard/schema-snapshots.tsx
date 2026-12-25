@@ -155,15 +155,18 @@ export function SchemaSnapshots({
   return (
     <dialog
       ref={dialog}
-      className="drawer"
+      className="drawer snapshot-drawer-dialog"
       aria-labelledby="snapshots-heading"
       onClose={onClose}
       onCancel={(event) => {
         if (busy) event.preventDefault();
       }}
     >
-      <header>
-        <h2 id="snapshots-heading">Schema snapshots</h2>
+      <header className="drawer-header">
+        <div>
+          <p>Schema</p>
+          <h2 id="snapshots-heading">Schema snapshots</h2>
+        </div>
         <button
           type="button"
           disabled={busy}
@@ -172,94 +175,101 @@ export function SchemaSnapshots({
           Close
         </button>
       </header>
-      <section className="snapshot-section" aria-labelledby="export-heading">
-        <h3 id="export-heading">Export schema</h3>
-        <p>
-          Download application collection definitions as version 1 JSON.
-          Snapshots exclude records, accounts, sessions, system definitions, and
-          API rules.
-        </p>
-        {download.error && (
-          <IssueList issues={[{ message: download.error.message }]} />
-        )}
-        <button type="button" disabled={busy} onClick={() => download.mutate()}>
-          Export snapshot
-        </button>
-      </section>
-      <section className="snapshot-section" aria-labelledby="import-heading">
-        <h3 id="import-heading">Import schema</h3>
-        <p>
-          Preview a local file, then apply compatible additions to this
-          instance. Existing records and destination-only definitions stay in
-          place.
-        </p>
-        <label>
-          Snapshot file{" "}
-          <input
-            type="file"
-            accept=".json,application/json"
-            disabled={busy}
-            onChange={selectFile}
-          />
-        </label>
-        {fileError && <IssueList issues={[{ message: fileError }]} />}
-        {file && (
-          <div className="snapshot-preview">
-            <p>
-              <strong>{file.fileName}</strong> · {file.names.length} collection
-              definitions
-            </p>
-            {previewNames.length > 0 && (
-              <ul>
-                {previewNames.map((name) => (
-                  <li key={name}>
-                    <code>{name}</code>
-                  </li>
-                ))}
-              </ul>
-            )}
-            {file.names.length > previewNames.length && (
-              <p>And {file.names.length - previewNames.length} more.</p>
-            )}
-          </div>
-        )}
-        <p className="muted">
-          Destination revision: <code>{destinationRevision}</code>
-        </p>
-        <IssueList issues={issues} />
-        {refresh.error && (
-          <IssueList issues={[{ message: refresh.error.message }]} />
-        )}
-        {status && (
-          <p role="status">
-            <span>{status}</span>
+      <div className="drawer-body snapshot-body">
+        <section className="snapshot-section" aria-labelledby="export-heading">
+          <h3 id="export-heading">Export schema</h3>
+          <p className="field-help">
+            Download application collection definitions as version 1 JSON.
+            Snapshots exclude records, accounts, sessions, system definitions,
+            and API rules.
           </p>
-        )}
-        <div className="toolbar-actions">
-          {apply.error instanceof ApiError && apply.error.status === 409 && (
-            <button
-              type="button"
-              disabled={busy}
-              onClick={() => refresh.mutate()}
-            >
-              Refresh destination
-            </button>
+          {download.error && (
+            <IssueList issues={[{ message: download.error.message }]} />
           )}
           <button
             type="button"
-            className="primary"
-            disabled={!file || busy}
-            onClick={() => {
-              if (file) {
-                setStatus("");
-                apply.mutate(file.document);
-              }
-            }}
+            disabled={busy}
+            onClick={() => download.mutate()}
           >
-            {apply.isPending ? "Applying…" : "Apply snapshot"}
+            Export snapshot
           </button>
-        </div>
-      </section>
+        </section>
+        <section className="snapshot-section" aria-labelledby="import-heading">
+          <h3 id="import-heading">Import schema</h3>
+          <p className="field-help">
+            Preview a local file, then apply compatible additions to this
+            instance. Existing records and destination-only definitions stay in
+            place.
+          </p>
+          <div className="field">
+            <label htmlFor="snapshot-file">Snapshot file</label>
+            <input
+              id="snapshot-file"
+              type="file"
+              accept=".json,application/json"
+              disabled={busy}
+              onChange={selectFile}
+            />
+          </div>
+          {fileError && <IssueList issues={[{ message: fileError }]} />}
+          {file && (
+            <div className="snapshot-preview">
+              <p>
+                <strong>{file.fileName}</strong> · {file.names.length}{" "}
+                collection definitions
+              </p>
+              {previewNames.length > 0 && (
+                <ul>
+                  {previewNames.map((name) => (
+                    <li key={name}>
+                      <code>{name}</code>
+                    </li>
+                  ))}
+                </ul>
+              )}
+              {file.names.length > previewNames.length && (
+                <p>And {file.names.length - previewNames.length} more.</p>
+              )}
+            </div>
+          )}
+          <p className="field-help">
+            Destination revision: <code>{destinationRevision}</code>
+          </p>
+          <IssueList issues={issues} />
+          {refresh.error && (
+            <IssueList issues={[{ message: refresh.error.message }]} />
+          )}
+          {status && (
+            <p role="status" className="snapshot-status">
+              {status}
+            </p>
+          )}
+          <div className="toolbar-actions">
+            {apply.error instanceof ApiError && apply.error.status === 409 && (
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => refresh.mutate()}
+              >
+                Refresh destination
+              </button>
+            )}
+            <button
+              type="button"
+              className="primary"
+              disabled={!file || busy}
+              onClick={() => {
+                if (file) {
+                  setStatus("");
+                  apply.mutate(file.document);
+                }
+              }}
+            >
+              {apply.isPending ? "Applying…" : "Apply snapshot"}
+            </button>
+          </div>
+        </section>
+      </div>
     </dialog>
   );
 }
