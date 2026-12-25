@@ -59,7 +59,7 @@ Inside `exists`, qualify lookup fields with the collection name. That name is in
 
 ## System admin policy
 
-The `__admins.create` source installed by migration `0009` is `@auth.is_admin = true || empty(__admins)`, and the compiler lowers `empty(__admins)` to `NOT EXISTS` on the system admin table. For `__admins.create` only, the Worker evaluates that stored rule for callers without a live admin session, so the empty guard permits creating the first admin while `__admins` is empty. The check runs in the insert statement itself, keeping setup atomic when requests race. Once an admin exists, the rule denies anonymous creation. Other system collection operations still require a live superuser session, and the Worker rejects deleting the last admin so normal operations cannot reopen setup. Migrations never create an admin account.
+The `__admins.create` source installed by the initial bootstrap migration is `@auth.is_admin = true || empty(__admins)`, and the compiler lowers `empty(__admins)` to `NOT EXISTS` on the system admin table. For `__admins.create` only, the Worker evaluates that stored rule for callers without a live admin session, so the empty guard permits creating the first admin while `__admins` is empty. The check runs in the insert statement itself, keeping setup atomic when requests race. Once an admin exists, the rule denies anonymous creation. Other system collection operations still require a live superuser session, and the Worker rejects deleting the last admin so normal operations cannot reopen setup. Migrations never create an admin account.
 
 ## Compilation and execution
 
@@ -74,9 +74,9 @@ The generated predicate uses the query aliases `rule_record` and `rule_new` for 
 
 ### D1 storage
 
-Migration `0007` adds five nullable `TEXT` columns to `__collections`: `list_rule`, `view_rule`, `create_rule`, `update_rule`, and `delete_rule`. Each holds one JSON object with `source` and `compiled` together. SQL `NULL` means unset; it is distinct from storing an explicit `false` rule. A record operation can select just its rule column.
+The `__collections` catalog has five nullable `TEXT` rule columns: `list_rule`, `view_rule`, `create_rule`, `update_rule`, and `delete_rule`. Each holds one JSON object with `source` and `compiled` together. SQL `NULL` means unset; it is distinct from storing an explicit `false` rule. A record operation can select just its rule column.
 
-Migration `0007` leaves every rule unset. Migration `0009` initializes all five `__admins` rules in one statement from the fixed compiler output. It leaves application collection rules unset and doesn't create an admin account. Later system policy changes require a versioned migration. The Worker enforces all five stored rules for application collections. System collection operations and updates to an auth record's email or password require a live superuser session, except for first-admin creation through the migrated `__admins.create` rule while `__admins` is empty.
+The initial bootstrap migration leaves application collection rules unset and initializes all five `__admins` rules from the fixed compiler output, plus the admin-only `__sessions` rules. It doesn't create an admin account. Later system policy changes require a versioned migration. The Worker enforces all five stored rules for application collections. System collection operations and updates to an auth record's email or password require a live superuser session, except for first-admin creation through the stored `__admins.create` rule while `__admins` is empty.
 
 To edit rules, include a `rules` object in an admin `PATCH /api/collections/:collection` alongside the usual schema revision, fields, and indexes. For each operation, omit its key to preserve the rule, send `null` to clear it, or send a source string to replace it. The Worker compiles the rule against the proposed catalog and commits it with the schema revision. Catalog responses expose rule source only.
 

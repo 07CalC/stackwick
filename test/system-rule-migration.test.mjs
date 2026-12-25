@@ -9,7 +9,7 @@ import { compileApiRule } from "../src/authorization/api-rule-compiler.ts";
 
 const run = promisify(execFile);
 
-test("migrations install only the fixed admin rules and preserve system protection", async (t) => {
+test("initial migration installs system catalogs and preserves system protection", async (t) => {
   const persist = await mkdtemp(join(tmpdir(), "stackwick-rule-migration-"));
   t.after(() => rm(persist, { recursive: true, force: true }));
   const target = ["--local", "--persist-to", persist];
@@ -79,6 +79,34 @@ test("migrations install only the fixed admin rules and preserve system protecti
       },
     ],
   );
+  const sessionFields = JSON.parse(
+    (
+      await execute(
+        "SELECT fields FROM __collections WHERE name = '__sessions'",
+      )
+    )[0].fields,
+  );
+  assert.deepEqual(
+    sessionFields.map(({ name, type }) => [name, type]),
+    [
+      ["id", "text"],
+      ["collection_name", "text"],
+      ["record_id", "text"],
+      ["token_verifier", "text"],
+      ["created_at", "timestamp"],
+      ["expires_at", "timestamp"],
+      ["revoked_at", "timestamp"],
+    ],
+  );
+  assert.deepEqual(
+    await execute(`SELECT name, type FROM pragma_table_info('__sessions')
+      WHERE name IN ('created_at', 'expires_at', 'revoked_at') ORDER BY cid`),
+    [
+      { name: "created_at", type: "TEXT" },
+      { name: "expires_at", type: "TEXT" },
+      { name: "revoked_at", type: "TEXT" },
+    ],
+  );
   await execute(
     "INSERT INTO __collections (name, kind) VALUES ('notes', 'base')",
   );
@@ -121,6 +149,7 @@ test("migrations install only the fixed admin rules and preserve system protecti
     "UPDATE __collections SET view_rule = NULL WHERE name = '__admins'",
     "UPDATE __collections SET is_system = 0 WHERE name = '__admins'",
     "DELETE FROM __collections WHERE name = '__admins'",
+    "INSERT INTO __collections (name, kind, is_system) VALUES ('__other', 'base', 1)",
     "REPLACE INTO __collections (name, kind) VALUES ('__admins', 'base')",
     "UPDATE OR REPLACE __collections SET name = '__admins' WHERE name = 'notes'",
   ]) {

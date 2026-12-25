@@ -16,7 +16,7 @@ import { verifyPassword } from "./password";
 
 interface IssuedSession {
   token: string;
-  expiresAt: number;
+  expiresAt: string;
 }
 
 interface AuthCollection
@@ -26,7 +26,7 @@ interface AuthCollection
 
 export const sessionTokenPattern = /^[\w-]{43}$/;
 export const liveSessionConditionsSql = `sessions.revoked_at IS NULL
-    AND sessions.expires_at > unixepoch()`;
+    AND sessions.expires_at > strftime('%Y-%m-%dT%H:%M:%fZ', 'now')`;
 
 export function tokenVerifier(token: string): string {
   return createHash("sha256").update(token).digest("hex");
@@ -69,8 +69,9 @@ export async function loginCollectionAccount(
   }
 
   const token = randomBytes(32).toString("base64url");
-  const now = Math.floor(Date.now() / 1000);
-  const expiresAt = now + 3600;
+  const now = new Date();
+  const createdAt = now.toISOString();
+  const expiresAt = new Date(now.getTime() + 3_600_000).toISOString();
   // Password verification may overlap account or credential changes.
   const inserted = await db
     .prepare(`
@@ -84,7 +85,7 @@ export async function loginCollectionAccount(
     .bind(
       crypto.randomUUID(),
       tokenVerifier(token),
-      now,
+      createdAt,
       expiresAt,
       table,
       Number(isSystem),
@@ -154,8 +155,8 @@ export async function createSessionRecord(
   for (const [name, field, value] of [
     ["collection_name", { type: "text", required: true }, collectionName],
     ["record_id", { type: "relation", required: true }, recordId],
-    ["expires_at", { type: "integer", required: true }, expiresAt],
-    ["revoked_at", { type: "integer", required: false }, revokedAt],
+    ["expires_at", { type: "timestamp", required: true }, expiresAt],
+    ["revoked_at", { type: "timestamp", required: false }, revokedAt],
   ] as const) {
     issues.push(
       ...checkFieldValue(
@@ -168,8 +169,8 @@ export async function createSessionRecord(
   if (
     typeof collectionName !== "string" ||
     typeof recordId !== "string" ||
-    typeof expiresAt !== "number" ||
-    (revokedAt !== null && typeof revokedAt !== "number")
+    typeof expiresAt !== "string" ||
+    (revokedAt !== null && typeof revokedAt !== "string")
   )
     throw new Error("Session create input validation is inconsistent");
 
@@ -186,7 +187,7 @@ export async function createSessionRecord(
       ],
     };
   }
-  const now = Math.floor(Date.now() / 1000);
+  const now = new Date().toISOString();
   const [insert, state] = await db.batch([
     db
       .prepare(`
@@ -254,7 +255,8 @@ export async function logoutCollectionSession(
   const { name: table, isSystem } = collection;
   const session = await db
     .prepare(`
-      UPDATE __sessions SET revoked_at = unixepoch()
+      UPDATE __sessions
+      SET revoked_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
       WHERE id = (SELECT sessions.id ${liveCollectionSessionRowsSql(table)})
       RETURNING id
     `)

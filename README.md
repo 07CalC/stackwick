@@ -24,7 +24,7 @@ bun run db:migrate:local
 bun run dev
 ```
 
-JSON responses use a `{ data, error }` envelope. `GET http://localhost:8787/api/health` returns `200` with `data.status: "ok"` whenever the Worker can serve requests. `GET http://localhost:8787/ready` returns `200` with `data.ready: true` after the bootstrap migrations and `503` with `error.code: "not_ready"` if the required schema is missing or D1 is unavailable. Run `bun run db:migrate:local` again to upgrade an existing local database. See the [API response format](docs/contracts.md#response-format).
+JSON responses use a `{ data, error }` envelope. `GET http://localhost:8787/api/health` returns `200` with `data.status: "ok"` whenever the Worker can serve requests. `GET http://localhost:8787/ready` returns `200` with `data.ready: true` after the bootstrap migrations and `503` with `error.code: "not_ready"` if the required schema is missing or D1 is unavailable. Run `bun run db:migrate:local` to apply the bootstrap migration. Local D1 state created from an earlier pre-release migration history must be recreated. See the [API response format](docs/contracts.md#response-format).
 
 ## Operator dashboard
 
@@ -40,7 +40,7 @@ The button targets the backend repository and is pending a clean-account smoke t
 
 Admin records use the same `/api/collections/__admins/records` routes as every other collection. Migrations do not create an admin account.
 
-While `__admins` is empty, the create rule installed by migration `0009` permits `POST /api/collections/__admins/records` without a session and a body containing `name`, `email`, and `password`. The insert checks emptiness atomically, so only one first admin can be created. After that, admin creation requires a live admin session, and deleting the last admin returns `409` with `last_admin`. The dashboard exposes the same first-admin flow under **Create first admin**.
+While `__admins` is empty, the create rule installed by the initial bootstrap migration permits `POST /api/collections/__admins/records` without a session and a body containing `name`, `email`, and `password`. The insert checks emptiness atomically, so only one first admin can be created. After that, admin creation requires a live admin session, and deleting the last admin returns `409` with `last_admin`. The dashboard exposes the same first-admin flow under **Create first admin**.
 
 Sign in at `POST /api/collections/__admins/auth-with-password` with an admin email and password. Use the returned `data.token` as the bearer token to create another admin at `POST /api/collections/__admins/records` with `name`, `email`, and `password` in the body. Admin records are listed, viewed, updated, and deleted through the same `/api/collections/__admins/records` routes as any other collection.
 

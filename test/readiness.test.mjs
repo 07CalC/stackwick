@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { createHash, randomBytes, randomUUID, scryptSync } from "node:crypto";
-import { copyFile, mkdir, mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -76,7 +76,7 @@ async function assertError(response, code) {
   return envelope.error;
 }
 
-function applyLocalMigrations(persist, config = "wrangler.jsonc") {
+function applyLocalMigrations(persist) {
   return run("wrangler", [
     "d1",
     "migrations",
@@ -85,9 +85,17 @@ function applyLocalMigrations(persist, config = "wrangler.jsonc") {
     "--local",
     "--persist-to",
     persist,
-    "--config",
-    config,
   ]);
+}
+
+function isCanonicalTimestamp(value) {
+  if (
+    typeof value !== "string" ||
+    !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(value)
+  )
+    return false;
+  const time = Date.parse(value);
+  return Number.isFinite(time) && new Date(time).toISOString() === value;
 }
 
 const builtInCatalogFields = [
@@ -720,7 +728,8 @@ test("collection record creation requires a live admin session for every collect
     assert.equal(login.status, 200);
     const { token, expiresAt } = await login.json();
     assert.equal(typeof token, "string");
-    assert.ok(expiresAt > Math.floor(Date.now() / 1000));
+    assert.equal(isCanonicalTimestamp(expiresAt), true);
+    assert.ok(Date.parse(expiresAt) > Date.now());
 
     const created = await create(added, token);
     assert.equal(created.status, 201);
@@ -1617,7 +1626,6 @@ test("an admin can provision accounts in ordinary auth collections", async (t) =
         collection_name: name,
         record_id: record.id,
         expires_at: session.expiresAt,
-        lifetime: 3600,
         token_verifier: createHash("sha256")
           .update(session.token)
           .digest("hex"),
@@ -1642,7 +1650,8 @@ test("an admin can provision accounts in ordinary auth collections", async (t) =
           assert.deepEqual(Object.keys(session).sort(), ["expiresAt", "token"]);
           assert.equal(typeof session.token, "string");
           assert.equal(session.token.length, 43);
-          assert.ok(Number.isSafeInteger(session.expiresAt));
+          assert.equal(isCanonicalTimestamp(session.expiresAt), true);
+          assert.ok(Date.parse(session.expiresAt) > Date.now());
           accountTokens.set(name, session.token);
           rememberSession(name, record, session);
 
@@ -1847,7 +1856,7 @@ test("an admin can provision accounts in ordinary auth collections", async (t) =
     "--json",
     "--command",
     `SELECT email, password_verifier, internal_note FROM members;
-     SELECT collection_name, record_id, expires_at, expires_at - created_at AS lifetime, token_verifier
+     SELECT collection_name, record_id, created_at, expires_at, token_verifier
      FROM __sessions WHERE collection_name IN ('members', 'partners') ORDER BY collection_name`,
   ]);
   const [{ results }, { results: sessions }] = JSON.parse(stdout);
@@ -1865,8 +1874,15 @@ test("an admin can provision accounts in ordinary auth collections", async (t) =
       ({ token_verifier: verifier }) => verifier === expectedVerifier,
     );
     assert.ok(storedSession);
-    const { token_verifier: _verifier, ...session } = storedSession;
-    assert.deepEqual(session, expected);
+    assert.equal(storedSession.collection_name, expected.collection_name);
+    assert.equal(storedSession.record_id, expected.record_id);
+    assert.equal(storedSession.expires_at, expected.expires_at);
+    assert.equal(isCanonicalTimestamp(storedSession.created_at), true);
+    assert.equal(
+      Date.parse(storedSession.expires_at) -
+        Date.parse(storedSession.created_at),
+      3_600_000,
+    );
   }
 });
 
@@ -3580,80 +3596,6 @@ test("readiness requires an explicitly bootstrapped D1 database", async (t) => {
   await checkReadiness(200, true);
 });
 
-test("upgrading an existing bootstrap installs the current catalog, sessions, and ledger", async (t) => {
-  const fixture = await mkdtemp(join(tmpdir(), "stackwick-upgrade-"));
-  t.after(() => rm(fixture, { recursive: true, force: true }));
-  const persist = join(fixture, "state");
-  const originalConfig = join(fixture, "wrangler.jsonc");
-  await mkdir(join(fixture, "migrations"));
-  await copyFile("wrangler.jsonc", originalConfig);
-  await copyFile(
-    "migrations/0001_bootstrap.sql",
-    join(fixture, "migrations", "0001_bootstrap.sql"),
-  );
-  await applyLocalMigrations(persist, originalConfig);
-
-  const worker = await startLocalWorker(persist);
-  try {
-    const readiness = await worker.fetch(new URL("/ready", await worker.url));
-    assert.equal(readiness.status, 503);
-  } finally {
-    await worker.dispose();
-  }
-
-  for (const migration of [
-    "0002_catalog_and_sessions.sql",
-    "0003_admin_name.sql",
-    "0004_require_admin_name.sql",
-    "0005_compact_schema_ledger.sql",
-  ]) {
-    await copyFile(
-      join("migrations", migration),
-      join(fixture, "migrations", migration),
-    );
-  }
-  await applyLocalMigrations(persist, originalConfig);
-  const beforeVisibilityUpgrade = await startLocalWorker(persist);
-  try {
-    const readiness = await beforeVisibilityUpgrade.fetch(
-      new URL("/ready", await beforeVisibilityUpgrade.url),
-    );
-    assert.equal(readiness.status, 503);
-  } finally {
-    await beforeVisibilityUpgrade.dispose();
-  }
-
-  await applyLocalMigrations(persist);
-  const { stdout } = await run("wrangler", [
-    "d1",
-    "execute",
-    "DB",
-    "--local",
-    "--persist-to",
-    persist,
-    "--json",
-    "--command",
-    `SELECT fields, indexes,
-       (SELECT count(*) FROM __admins) AS admins,
-       (SELECT count(*) FROM __sessions) AS sessions,
-       (SELECT count(*) FROM pragma_table_info('__migrations') WHERE name = 'payload') AS ledger_payload,
-       (SELECT group_concat(name, ',') FROM pragma_index_info('idx_sessions_principal')) AS principal_index,
-       (SELECT name FROM pragma_index_info('idx_sessions_expiry')) AS expiry_index
-     FROM __collections WHERE name = '__admins' AND kind = 'auth' AND is_system = 1`,
-  ]);
-  assert.deepEqual(JSON.parse(stdout)[0].results, [
-    {
-      fields: JSON.stringify(adminCatalogFields),
-      indexes: "[]",
-      admins: 0,
-      sessions: 0,
-      ledger_payload: 0,
-      principal_index: "collection_name,record_id",
-      expiry_index: "expires_at",
-    },
-  ]);
-});
-
 test("admins manage sessions through the system collection", async (t) => {
   const persist = await mkdtemp(join(tmpdir(), "stackwick-sessions-"));
   t.after(() => rm(persist, { recursive: true, force: true }));
@@ -3690,6 +3632,12 @@ test("admins manage sessions through the system collection", async (t) => {
     collection.fields.find(({ name }) => name === "token_verifier").hidden,
     true,
   );
+  for (const name of ["created_at", "expires_at", "revoked_at"]) {
+    assert.equal(
+      collection.fields.find((field) => field.name === name).type,
+      "timestamp",
+    );
+  }
   const members = await send(
     "POST",
     "",
@@ -3715,7 +3663,9 @@ test("admins manage sessions through the system collection", async (t) => {
     account,
   );
   assert.equal(memberLogin.status, 200);
-  const memberToken = (await memberLogin.json()).token;
+  const memberSession = await memberLogin.json();
+  const memberToken = memberSession.token;
+  assert.equal(isCanonicalTimestamp(memberSession.expiresAt), true);
 
   const listed = await send("GET", "/__sessions/records", undefined, token);
   assert.equal(listed.status, 200);
@@ -3726,6 +3676,8 @@ test("admins manage sessions through the system collection", async (t) => {
   );
   assert.ok(session);
   assert.equal(Object.hasOwn(session, "token_verifier"), false);
+  assert.equal(isCanonicalTimestamp(session.created_at), true);
+  assert.equal(session.expires_at, memberSession.expiresAt);
   assert.equal(
     (await send("GET", "/__sessions/records", undefined, memberToken)).status,
     401,
@@ -3734,6 +3686,44 @@ test("admins manage sessions through the system collection", async (t) => {
     (await send("GET", "/members/auth/sessions", undefined, token)).status,
     404,
   );
+
+  const createdExpiresAt = new Date(Date.now() + 3_600_000).toISOString();
+  const createdSessionResponse = await send(
+    "POST",
+    "/__sessions/records",
+    {
+      collection_name: "members",
+      record_id: member.id,
+      expires_at: createdExpiresAt,
+    },
+    token,
+  );
+  assert.equal(createdSessionResponse.status, 201);
+  const createdSession = await createdSessionResponse.json();
+  assert.equal(createdSession.collection_name, "members");
+  assert.equal(createdSession.record_id, member.id);
+  assert.equal(createdSession.created_at.length > 0, true);
+  assert.equal(isCanonicalTimestamp(createdSession.created_at), true);
+  assert.equal(createdSession.expires_at, createdExpiresAt);
+  assert.equal(Object.hasOwn(createdSession, "token_verifier"), false);
+  assert.equal(Object.hasOwn(createdSession, "token"), false);
+  const invalidSession = await send(
+    "POST",
+    "/__sessions/records",
+    {
+      collection_name: "members",
+      record_id: member.id,
+      expires_at: Math.floor(Date.now() / 1000),
+    },
+    token,
+  );
+  assert.equal(invalidSession.status, 400);
+  const invalidSessionError = await assertError(
+    invalidSession,
+    "invalid_record",
+  );
+  assert.equal(invalidSessionError.details[0].field, "expires_at");
+  assert.equal(invalidSessionError.details[0].code, "invalid_type");
 
   const moved = await send(
     "PATCH",
@@ -3757,7 +3747,7 @@ test("admins manage sessions through the system collection", async (t) => {
     token,
   );
   assert.equal(forged.status, 400);
-  const revokedAt = Math.floor(Date.now() / 1000);
+  const revokedAt = new Date().toISOString();
   const revoked = await send(
     "PATCH",
     `/__sessions/records/${session.id}`,

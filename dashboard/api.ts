@@ -79,7 +79,7 @@ export interface RecordPage {
 
 export interface Session {
   token: string;
-  expiresAt: number;
+  expiresAt: string;
 }
 
 export const collectionsPath = "/api/collections";

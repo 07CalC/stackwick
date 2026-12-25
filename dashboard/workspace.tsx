@@ -45,9 +45,10 @@ export function SessionWorkspace({
   );
 
   useEffect(() => {
+    const expiresAt = Date.parse(session.expiresAt);
     const timer = window.setTimeout(
       onExit,
-      Math.max(0, session.expiresAt * 1000 - Date.now()),
+      Number.isFinite(expiresAt) ? Math.max(0, expiresAt - Date.now()) : 0,
     );
     return () => window.clearTimeout(timer);
   }, [onExit, session.expiresAt]);
