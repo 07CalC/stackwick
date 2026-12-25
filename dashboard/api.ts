@@ -53,7 +53,7 @@ export async function request<Data>(
   path: string,
   options: {
     token?: string;
-    method?: "POST" | "PATCH";
+    method?: "POST" | "PATCH" | "DELETE";
     body?: object;
     signal?: AbortSignal;
   } = {},

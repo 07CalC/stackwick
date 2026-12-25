@@ -426,3 +426,15 @@ td .id-button {
   align-items: center;
   gap: 0.2rem;
 }
+.delete-notice {
+  display: grid;
+  gap: 0.75rem;
+}
+.drawer-actions .danger-outline {
+  color: #962a3b;
+}
+.drawer-actions .danger {
+  color: #fff;
+  border-color: #962a3b;
+  background: #962a3b;
+}

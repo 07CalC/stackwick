@@ -1,5 +1,6 @@
 import {
   keepPreviousData,
+  useMutation,
   useQuery,
   useQueryClient,
 } from "@tanstack/react-query";
@@ -35,6 +36,11 @@ export function Records({
   });
   const visible = collection.fields.filter(({ hidden }) => !hidden);
   const data = result.data;
+  const availablePage =
+    data && !result.isPlaceholderData ? Math.max(1, data.totalPages) : page;
+  useEffect(() => {
+    if (page > availablePage) setPage(availablePage);
+  }, [page, availablePage]);
 
   return (
     <>
@@ -180,6 +186,10 @@ export function Records({
             );
             void client.invalidateQueries({ queryKey: recordPages });
           }}
+          onDeleted={() => {
+            // Foreign-key actions can change records in any referencing collection.
+            void client.invalidateQueries({ queryKey: ["records"] });
+          }}
         />
       )}
     </>
@@ -193,6 +203,7 @@ function RecordDrawer({
   token,
   onClose,
   onSaved,
+  onDeleted,
 }: {
   collection: Collection;
   record: CollectionRecord | null;
@@ -200,15 +211,32 @@ function RecordDrawer({
   token: string;
   onClose: () => void;
   onSaved: (record: CollectionRecord) => void;
+  onDeleted: () => void;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const [editing, setEditing] = useState(false);
+  const [confirmDelete, setConfirmDelete] = useState(false);
   const [pending, setPending] = useState(false);
-  const heading = record
-    ? editing
+  const heading = confirmDelete
+    ? "Delete record"
+    : editing
       ? "Edit record"
-      : "Inspect record"
-    : "New record";
+      : record
+        ? "Inspect record"
+        : "New record";
+  const remove = useMutation({
+    gcTime: 0,
+    mutationFn: (id: string) =>
+      request<null>(`${path}/${encodeURIComponent(id)}`, {
+        method: "DELETE",
+        token,
+      }),
+    onSuccess() {
+      onDeleted();
+      dialog.current?.close();
+    },
+  });
+  const busy = pending || remove.isPending;
   useEffect(() => {
     if (!dialog.current?.open) dialog.current?.showModal();
   }, []);
@@ -219,7 +247,7 @@ function RecordDrawer({
       aria-labelledby="record-heading"
       onClose={onClose}
       onCancel={(event) => {
-        if (pending) event.preventDefault();
+        if (busy) event.preventDefault();
       }}
     >
       <header>
@@ -235,21 +263,59 @@ function RecordDrawer({
           </h2>
         </div>
         <div className="toolbar-actions">
-          {record && !editing && (
+          {record && !editing && !confirmDelete && (
             <button type="button" onClick={() => setEditing(true)}>
               Edit
             </button>
           )}
           <button
             type="button"
-            disabled={pending}
+            disabled={busy}
             onClick={() => dialog.current?.close()}
           >
             Close
           </button>
         </div>
       </header>
-      {!record || editing ? (
+      {record && confirmDelete ? (
+        <>
+          <div className="notice delete-notice">
+            <p>
+              Delete record <code>{record.id}</code> from{" "}
+              <strong>{collection.name}</strong>?
+            </p>
+            <p>
+              This cannot be undone. Relation policies can block the deletion,
+              clear links, or also delete referencing records.
+            </p>
+            {remove.error && (
+              <p className="errors" role="alert">
+                {remove.error.message}
+              </p>
+            )}
+          </div>
+          <footer className="drawer-actions">
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => {
+                remove.reset();
+                setConfirmDelete(false);
+              }}
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              className="danger"
+              disabled={busy}
+              onClick={() => remove.mutate(record.id)}
+            >
+              {remove.isPending ? "Deleting…" : "Delete record"}
+            </button>
+          </footer>
+        </>
+      ) : !record || editing ? (
         <RecordForm
           collection={collection}
           record={record}
@@ -265,29 +331,40 @@ function RecordDrawer({
           }}
         />
       ) : (
-        <dl>
-          {collection.fields
-            .filter(({ hidden }) => !hidden)
-            .map(({ name, type }) => (
-              <div key={name}>
-                <dt>
-                  <code>{name}</code>
-                  <span>{type}</span>
-                </dt>
-                <dd>
-                  {name === "id" ? (
-                    <CopyId id={record.id} />
-                  ) : (
-                    <Value
-                      value={
-                        Object.hasOwn(record, name) ? record[name] : undefined
-                      }
-                    />
-                  )}
-                </dd>
-              </div>
-            ))}
-        </dl>
+        <>
+          <dl>
+            {collection.fields
+              .filter(({ hidden }) => !hidden)
+              .map(({ name, type }) => (
+                <div key={name}>
+                  <dt>
+                    <code>{name}</code>
+                    <span>{type}</span>
+                  </dt>
+                  <dd>
+                    {name === "id" ? (
+                      <CopyId id={record.id} />
+                    ) : (
+                      <Value
+                        value={
+                          Object.hasOwn(record, name) ? record[name] : undefined
+                        }
+                      />
+                    )}
+                  </dd>
+                </div>
+              ))}
+          </dl>
+          <footer className="drawer-actions">
+            <button
+              type="button"
+              className="danger-outline"
+              onClick={() => setConfirmDelete(true)}
+            >
+              Delete record
+            </button>
+          </footer>
+        </>
       )}
     </dialog>
   );
