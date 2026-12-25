@@ -19,10 +19,12 @@ export function Records({
   collection,
   token,
   onSettings,
+  onSessions,
 }: {
   collection: Collection;
   token: string;
   onSettings: () => void;
+  onSessions?: () => void;
 }) {
   const [page, setPage] = useState(1);
   const [record, setRecord] = useState<CollectionRecord | null>(null);
@@ -55,6 +57,11 @@ export function Records({
           <button type="button" onClick={onSettings}>
             Collection settings
           </button>
+          {onSessions && (
+            <button type="button" onClick={onSessions}>
+              Sessions
+            </button>
+          )}
           <button
             type="button"
             onClick={() => result.refetch()}
