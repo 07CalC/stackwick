@@ -1,6 +1,12 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { createHash, randomBytes, randomUUID, scryptSync } from "node:crypto";
+import {
+  createHash,
+  pbkdf2Sync,
+  randomBytes,
+  randomUUID,
+  scryptSync,
+} from "node:crypto";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -14,10 +20,10 @@ import {
 
 const run = promisify(execFile);
 
-async function seedAdmin(persist, { email, password, name }) {
+async function seedAdmin(persist, { email, password, name, verifier }) {
   const id = randomUUID();
   const now = new Date().toISOString();
-  const verifier = await createPasswordVerifier(password);
+  const storedVerifier = verifier ?? (await createPasswordVerifier(password));
   const sqlString = (value) => `'${value.replaceAll("'", "''")}'`;
   await run("wrangler", [
     "d1",
@@ -31,9 +37,20 @@ async function seedAdmin(persist, { email, password, name }) {
     `INSERT INTO __admins
       (id, created_at, updated_at, email, password_verifier, name)
      VALUES (${sqlString(id)}, ${sqlString(now)}, ${sqlString(now)},
-       ${sqlString(email)}, ${sqlString(verifier)}, ${sqlString(name)})`,
+       ${sqlString(email)}, ${sqlString(storedVerifier)}, ${sqlString(name)})`,
   ]);
   return { id, created_at: now, updated_at: now, email, name };
+}
+
+function legacyScryptVerifier(password) {
+  const salt = randomBytes(16);
+  const hash = scryptSync(password, salt, 32, {
+    N: 32768,
+    r: 8,
+    p: 3,
+    maxmem: 64 * 1024 * 1024,
+  });
+  return `scrypt-v1$${salt.toString("base64url")}$${hash.toString("base64url")}`;
 }
 
 async function startLocalWorker(persist = false, bindings = {}) {
@@ -795,16 +812,19 @@ test("collection record creation requires a live admin session for every collect
     [rows[1], seeded.password],
   ]) {
     assert.match(row.id, /^[a-f0-9-]{36}$/);
-    const [format, salt, hash] = row.password_verifier.split("$");
-    assert.equal(format, "scrypt-v1");
+    const [format, iterations, salt, hash] = row.password_verifier.split("$");
+    assert.equal(format, "pbkdf2-sha256-v1");
+    assert.equal(iterations, "10000");
     assert.equal(Buffer.from(salt, "base64url").length, 16);
+    assert.equal(Buffer.from(hash, "base64url").length, 32);
     assert.ok(
-      scryptSync(password, Buffer.from(salt, "base64url"), 32, {
-        N: 32768,
-        r: 8,
-        p: 3,
-        maxmem: 64 * 1024 * 1024,
-      }).toString("base64url") === hash,
+      pbkdf2Sync(
+        password,
+        Buffer.from(salt, "base64url"),
+        Number(iterations),
+        32,
+        "sha256",
+      ).toString("base64url") === hash,
       "the stored verifier matches the submitted password",
     );
   }
@@ -886,6 +906,100 @@ test("admin me returns the session's public record and respects logout", async (
   assert.equal(
     (await (await me((await newLogin.json()).token)).json()).name,
     "Second Admin",
+  );
+});
+
+test("legacy scrypt verifiers upgrade after a successful sign-in", async (t) => {
+  const persist = await mkdtemp(join(tmpdir(), "stackwick-rehash-"));
+  t.after(() => rm(persist, { recursive: true, force: true }));
+  await applyLocalMigrations(persist);
+
+  const password = randomBytes(24).toString("base64url");
+  const credentials = { email: "legacy@example.test", password };
+  const legacyVerifier = legacyScryptVerifier(password);
+  const seeded = await seedAdmin(persist, {
+    ...credentials,
+    name: "Legacy Admin",
+    verifier: legacyVerifier,
+  });
+  const worker = await startLocalWorker(persist);
+  let token;
+  try {
+    const origin = await worker.url;
+    const login = (submittedPassword) =>
+      worker.fetch(
+        new URL("/api/collections/__admins/auth-with-password", origin),
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            email: credentials.email,
+            password: submittedPassword,
+          }),
+        },
+      );
+
+    const wrong = await login("wrong password");
+    assert.equal(wrong.status, 401);
+    await assertError(wrong, "invalid_credentials");
+
+    const [first, second] = await Promise.all([
+      login(password),
+      login(password),
+    ]);
+    assert.equal(first.status, 200);
+    assert.equal(second.status, 200);
+    ({ token } = await first.json());
+
+    const profile = await worker.fetch(
+      new URL("/api/collections/__admins/auth/me", origin),
+      { headers: { Authorization: `Bearer ${token}` } },
+    );
+    assert.equal(profile.status, 200);
+    assert.deepEqual(await profile.json(), {
+      id: seeded.id,
+      created_at: seeded.created_at,
+      updated_at: seeded.updated_at,
+      name: "Legacy Admin",
+    });
+
+    const third = await login(password);
+    assert.equal(third.status, 200);
+  } finally {
+    await worker.dispose();
+  }
+
+  const { stdout } = await run("wrangler", [
+    "d1",
+    "execute",
+    "DB",
+    "--local",
+    "--persist-to",
+    persist,
+    "--json",
+    "--command",
+    "SELECT password_verifier, updated_at FROM __admins WHERE email = 'legacy@example.test'",
+  ]);
+  const [stored] = JSON.parse(stdout)[0].results;
+  assert.notEqual(stored.password_verifier, legacyVerifier);
+  assert.equal(stored.updated_at, seeded.updated_at);
+  const [format, iterations, salt, hash] = stored.password_verifier.split("$");
+  assert.equal(format, "pbkdf2-sha256-v1");
+  assert.equal(iterations, "10000");
+  assert.equal(
+    pbkdf2Sync(
+      password,
+      Buffer.from(salt, "base64url"),
+      Number(iterations),
+      32,
+      "sha256",
+    ).toString("base64url"),
+    hash,
+  );
+  assert.equal(await verifyPassword(password, stored.password_verifier), true);
+  assert.equal(
+    await verifyPassword("wrong password", stored.password_verifier),
+    false,
   );
 });
 

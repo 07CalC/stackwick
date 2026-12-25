@@ -6,6 +6,7 @@
   "packageManager": "bun@1.3.14",
   "scripts": {
     "dev": "bun run build:dashboard && wrangler dev --local",
+    "benchmark:password": "node examples/benchmark-password.mjs",
     "db:migrate:local": "wrangler d1 migrations apply DB --local",
     "format": "biome format --write .",
     "lint": "biome check .",

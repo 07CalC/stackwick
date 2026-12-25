@@ -12,7 +12,11 @@ import { checkFieldValue } from "../schema/field-values";
 import { currentSchemaRevisionSql } from "../schema/revision";
 import type { InputIssue } from "../validation";
 import type { AccountCredentials } from "./accounts";
-import { verifyPassword } from "./password";
+import {
+  createPasswordVerifier,
+  needsPasswordVerifierUpgrade,
+  verifyPassword,
+} from "./password";
 
 interface IssuedSession {
   token: string;
@@ -73,8 +77,9 @@ export async function loginCollectionAccount(
   const createdAt = now.toISOString();
   const expiresAt = new Date(now.getTime() + 3_600_000).toISOString();
   // Password verification may overlap account or credential changes.
-  const inserted = await db
-    .prepare(`
+  const insertSession = (expectedVerifier: string) =>
+    db
+      .prepare(`
       INSERT INTO __sessions (id, collection_name, record_id, token_verifier, created_at, expires_at)
       SELECT ?, collection.name, account.id, ?, ?, ?
       FROM __collections AS collection CROSS JOIN "${table}" AS account
@@ -82,18 +87,58 @@ export async function loginCollectionAccount(
         AND account.id = ? AND account.email = ? AND account.password_verifier = ?
       RETURNING id
     `)
-    .bind(
-      crypto.randomUUID(),
-      tokenVerifier(token),
-      createdAt,
-      expiresAt,
-      table,
-      Number(isSystem),
-      account.id,
-      email,
-      account.password_verifier,
-    )
-    .first<{ id: string }>();
+      .bind(
+        crypto.randomUUID(),
+        tokenVerifier(token),
+        createdAt,
+        expiresAt,
+        table,
+        Number(isSystem),
+        account.id,
+        email,
+        expectedVerifier,
+      );
+
+  if (needsPasswordVerifierUpgrade(account.password_verifier)) {
+    const upgradedVerifier = await createPasswordVerifier(password);
+    // Upgrade and issue the session in one atomic batch, so a concurrent
+    // credential change cannot issue a session from stale credentials.
+    const [, inserted] = await db.batch([
+      db
+        .prepare(`
+        UPDATE "${table}" SET password_verifier = ?
+        WHERE id = ? AND email = ? AND password_verifier = ?
+        RETURNING id
+      `)
+        .bind(upgradedVerifier, account.id, email, account.password_verifier),
+      insertSession(upgradedVerifier),
+    ]);
+    const [row] = inserted.results as { id: string }[];
+    if (row) return { token, expiresAt };
+
+    // Another sign-in may have upgraded the same account while this request
+    // verified the old verifier. Retry only against the current verifier.
+    const current = await db
+      .prepare(`SELECT email, password_verifier FROM "${table}" WHERE id = ?`)
+      .bind(account.id)
+      .first<{ email: string; password_verifier: string }>();
+    if (
+      !current ||
+      current.email !== email ||
+      current.password_verifier === account.password_verifier ||
+      !(await verifyPassword(password, current.password_verifier))
+    ) {
+      return null;
+    }
+    const retried = await insertSession(current.password_verifier).first<{
+      id: string;
+    }>();
+    return retried ? { token, expiresAt } : null;
+  }
+
+  const inserted = await insertSession(account.password_verifier).first<{
+    id: string;
+  }>();
   return inserted ? { token, expiresAt } : null;
 }
 

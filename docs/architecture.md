@@ -7,7 +7,7 @@ Modular monolith. One deployable Worker, feature-first TypeScript modules, thin 
 | `src/worker.ts` | Wiring, bindings, route mounting | Domain logic, migration execution on startup |
 | `src/collections/` | Collection catalog reads and collection HTTP routes | Admin credentials, record operations, publishing schema mutations |
 | `src/records/` | Record routes, validation, projection, pagination, reads and writes, authorization handoff | Admin credentials, schema publishing |
-| `src/auth/` | Auth identities, password verification, session issuance and revocation | Collection record permissions |
+| `src/auth/` | Auth identities, password verification and upgrades, session issuance and revocation | Collection record permissions |
 | `src/authorization/` | Operation policy and compiled SQL rule predicates | HTTP details, record payload parsing |
 | `src/schema/` | JSON schema snapshots, validation, SQL compilation, revision checks and atomic apply | Dashboard state or cloud credentials |
 | `src/platform/d1/` | D1-specific query/transaction mechanics | Product policy |
@@ -25,7 +25,7 @@ Record listing and lookup use one read path for all collection kinds. The catalo
 
 A single-record relation stores a target record ID. The Worker evaluates the target's view policy with the source write. D1 foreign keys prevent dangling links and apply `RESTRICT`, `SET NULL`, or `CASCADE` on deletion. The Worker authorizes the requested delete; D1 applies any resulting changes to referencing records within the same statement. The schema compiler creates those constraints through the normal revision-checked schema apply.
 
-Password login (`auth-with-password`), `me`, and logout use the same auth collection lookup for every account. The catalog identifies the auth table and its visible fields. The session stays scoped to that table and account. Operator authorization checks for a live session in the reserved system collection. `__sessions` is a system collection addressed through the same record API; the auth module still issues verifier material and never exposes it through that API.
+Password login (`auth-with-password`), `me`, and logout use the same auth collection lookup for every account. The catalog identifies the auth table and its visible fields. Password verification accepts current PBKDF2 verifiers, weaker PBKDF2 verifiers, and legacy `scrypt-v1` verifiers; a successful sign-in with an outdated verifier upgrades it atomically with session issuance. The session stays scoped to that table and account. Operator authorization checks for a live session in the reserved system collection. `__sessions` is a system collection addressed through the same record API; the auth module still issues verifier material and never exposes it through that API.
 
 ## Local and hosted boundaries
 
