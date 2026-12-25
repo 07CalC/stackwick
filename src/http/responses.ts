@@ -19,6 +19,7 @@ const errors = {
   ],
   collection_not_found: [404, "The collection was not found."],
   record_not_found: [404, "The record was not found."],
+  session_not_found: [404, "The session was not found."],
   not_found: [404, "The endpoint was not found."],
   create_conflict: [
     409,
@@ -61,6 +62,7 @@ const errors = {
   login_unavailable: [503, "Sign-in is temporarily unavailable."],
   identity_unavailable: [503, "The account is temporarily unavailable."],
   logout_unavailable: [503, "Sign-out is temporarily unavailable."],
+  sessions_unavailable: [503, "Sessions are temporarily unavailable."],
 } as const;
 
 type ApiErrorCode = keyof typeof errors;

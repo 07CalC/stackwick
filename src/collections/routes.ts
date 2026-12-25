@@ -3,9 +3,11 @@ import { parseCredentials } from "../auth/account-input";
 import { readCollectionIdentity } from "../auth/accounts";
 import { resolveAdminSession } from "../auth/admins";
 import { readBearerToken } from "../auth/request-session";
+import { listAuthSessions, revokeAuthSession } from "../auth/session-admin";
 import {
   loginCollectionAccount,
   logoutCollectionSession,
+  tokenVerifier,
 } from "../auth/sessions";
 import {
   apiError,
@@ -13,6 +15,7 @@ import {
   limitJsonBody,
   readJson,
 } from "../http/responses";
+import { parseRecordPage } from "../records/pagination";
 import { recordRoutes } from "../records/routes";
 import {
   applyCollection,
@@ -243,6 +246,60 @@ collectionRoutes.get("/:collection/auth/me", async (context) => {
     return apiError(context, "identity_unavailable");
   }
 });
+
+collectionRoutes.get("/:collection/auth/sessions", async (context) => {
+  context.header("Cache-Control", "no-store");
+  const token = readBearerToken(context.req.header("Authorization"));
+  const page = parseRecordPage(
+    context.req.query("page"),
+    context.req.query("perPage"),
+  );
+  if (page.issues) {
+    return apiError(context, "invalid_pagination", { details: page.issues });
+  }
+  try {
+    const admin = token
+      ? await resolveAdminSession(context.env.DB, token)
+      : null;
+    if (!admin || !token) return apiError(context, "unauthorized");
+    const result = await listAuthSessions(
+      context.env.DB,
+      context.req.param("collection"),
+      { id: admin.id, verifier: tokenVerifier(token) },
+      page.value,
+    );
+    if (result === "unauthorized" || result === "collection_not_found") {
+      return apiError(context, result);
+    }
+    return apiSuccess(context, result);
+  } catch {
+    return apiError(context, "sessions_unavailable");
+  }
+});
+
+collectionRoutes.delete(
+  "/:collection/auth/sessions/:session",
+  async (context) => {
+    context.header("Cache-Control", "no-store");
+    const token = readBearerToken(context.req.header("Authorization"));
+    try {
+      const admin = token
+        ? await resolveAdminSession(context.env.DB, token)
+        : null;
+      if (!admin) return apiError(context, "unauthorized");
+      const result = await revokeAuthSession(
+        context.env.DB,
+        context.req.param("collection"),
+        context.req.param("session"),
+        admin,
+      );
+      if (result === "revoked") return apiSuccess(context, null);
+      return apiError(context, result);
+    } catch {
+      return apiError(context, "sessions_unavailable");
+    }
+  },
+);
 
 collectionRoutes.post("/:collection/auth/logout", async (context) => {
   context.header("Cache-Control", "no-store");
