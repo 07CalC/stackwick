@@ -19,12 +19,10 @@ export function Records({
   collection,
   token,
   onSettings,
-  onSessions,
 }: {
   collection: Collection;
   token: string;
   onSettings: () => void;
-  onSessions?: () => void;
 }) {
   const [page, setPage] = useState(1);
   const [record, setRecord] = useState<CollectionRecord | null>(null);
@@ -38,7 +36,12 @@ export function Records({
       request<RecordPage>(`${path}?page=${page}`, { signal, token }),
     placeholderData: keepPreviousData,
   });
-  const visible = collection.fields.filter(({ hidden }) => !hidden);
+  // Hidden fields, including the session verifier, never appear in record responses.
+  const visible = collection.fields.filter(
+    ({ name, hidden }) =>
+      !hidden &&
+      !(collection.name === "__sessions" && name === "token_verifier"),
+  );
   const data = result.data;
   const availablePage =
     data && !result.isPlaceholderData ? Math.max(1, data.totalPages) : page;
@@ -57,11 +60,6 @@ export function Records({
           <button type="button" onClick={onSettings}>
             Collection settings
           </button>
-          {onSessions && (
-            <button type="button" onClick={onSessions}>
-              Sessions
-            </button>
-          )}
           <button
             type="button"
             onClick={() => result.refetch()}

@@ -86,7 +86,11 @@ test("migrations install only the fixed admin rules and preserve system protecti
   const read = () =>
     execute(`SELECT name, list_rule, view_rule, create_rule, update_rule, delete_rule
     FROM __collections ORDER BY name`);
-  const [admins, notes] = await read();
+  const rows = await read();
+  const admins = rows.find(({ name }) => name === "__admins");
+  const notes = rows.find(({ name }) => name === "notes");
+  const sessions = rows.find(({ name }) => name === "__sessions");
+  assert.equal(sessions.list_rule.includes("@auth.is_admin = true"), true);
   assert.deepEqual(notes, {
     name: "notes",
     list_rule: null,
@@ -131,5 +135,13 @@ test("migrations install only the fixed admin rules and preserve system protecti
       },
     );
   }
-  assert.deepEqual(await read(), [admins, notes]);
+  const preserved = await read();
+  assert.deepEqual(
+    preserved.find(({ name }) => name === "__admins"),
+    admins,
+  );
+  assert.deepEqual(
+    preserved.find(({ name }) => name === "notes"),
+    notes,
+  );
 });

@@ -1,10 +1,16 @@
 import { createHash, randomBytes } from "node:crypto";
+import type { CompiledRecordRule } from "../authorization/record-rules";
 import {
   type CatalogCollection,
   readCollectionCatalog,
+  type WritableRecordCollection,
 } from "../collections/catalog";
+import type { RecordColumns } from "../records/projection";
 import type { CollectionSchemaDatabase } from "../schema/apply-collection";
 import { isCatalogTableName } from "../schema/collection-definition";
+import { checkFieldValue } from "../schema/field-values";
+import { currentSchemaRevisionSql } from "../schema/revision";
+import type { InputIssue } from "../validation";
 import type { AccountCredentials } from "./accounts";
 import { verifyPassword } from "./password";
 
@@ -100,6 +106,138 @@ export function liveCollectionSessionRowsSql(table: string): string {
       AND ${liveSessionConditionsSql}
       AND catalog.kind = 'auth' AND catalog.is_system = ?
   `;
+}
+
+type SessionRecord = RecordColumns & Record<string, unknown>;
+
+type SessionWriteResult =
+  | { status: "created"; record: SessionRecord }
+  | { status: "invalid"; issues: InputIssue[] }
+  | { status: "conflict" }
+  | { status: "unauthorized" };
+
+export async function createSessionRecord(
+  db: CollectionSchemaDatabase,
+  target: Pick<WritableRecordCollection, "revision">,
+  input: unknown,
+  rule: CompiledRecordRule,
+): Promise<SessionWriteResult> {
+  if (typeof input !== "object" || input === null || Array.isArray(input)) {
+    return {
+      status: "invalid",
+      issues: [{ code: "invalid_object", message: "Send a JSON object." }],
+    };
+  }
+  const body = input as Record<string, unknown>;
+  const issues: InputIssue[] = [];
+  for (const name of Object.keys(body)) {
+    if (
+      !["collection_name", "record_id", "expires_at", "revoked_at"].includes(
+        name,
+      )
+    ) {
+      const field =
+        /^[a-z][a-z0-9_]*$/.test(name) && name.length <= 128 ? name : undefined;
+      issues.push({
+        field,
+        code: "field_not_writable",
+        message: field
+          ? `${field} is unknown or cannot be written.`
+          : "An input field is unknown or cannot be written.",
+      });
+    }
+  }
+  const collectionName = body.collection_name ?? null;
+  const recordId = body.record_id ?? null;
+  const expiresAt = body.expires_at ?? null;
+  const revokedAt = body.revoked_at ?? null;
+  for (const [name, field, value] of [
+    ["collection_name", { type: "text", required: true }, collectionName],
+    ["record_id", { type: "relation", required: true }, recordId],
+    ["expires_at", { type: "integer", required: true }, expiresAt],
+    ["revoked_at", { type: "integer", required: false }, revokedAt],
+  ] as const) {
+    issues.push(
+      ...checkFieldValue(
+        { name, type: field.type, required: field.required },
+        value,
+      ).map((issue) => ({ ...issue, field: name })),
+    );
+  }
+  if (issues.length) return { status: "invalid", issues };
+  if (
+    typeof collectionName !== "string" ||
+    typeof recordId !== "string" ||
+    typeof expiresAt !== "number" ||
+    (revokedAt !== null && typeof revokedAt !== "number")
+  )
+    throw new Error("Session create input validation is inconsistent");
+
+  const collection = await readAuthCollection(db, collectionName);
+  if (!collection) {
+    return {
+      status: "invalid",
+      issues: [
+        {
+          field: "collection_name",
+          code: "invalid_reference",
+          message: "Collection name must identify an auth collection.",
+        },
+      ],
+    };
+  }
+  const now = Math.floor(Date.now() / 1000);
+  const [insert, state] = await db.batch([
+    db
+      .prepare(`
+        INSERT INTO __sessions (
+          id, collection_name, record_id, token_verifier, created_at, expires_at, revoked_at
+        )
+        SELECT ?, catalog.name, account.id, ?, ?, ?, ?
+        FROM __collections AS catalog
+        JOIN "${collection.name}" AS account ON account.id = ?
+        WHERE catalog.name = ? AND catalog.kind = 'auth' AND catalog.is_system = ?
+          AND ${currentSchemaRevisionSql} = ?
+          AND (${rule.sql})
+        RETURNING id, collection_name, record_id, created_at, expires_at, revoked_at
+      `)
+      .bind(
+        crypto.randomUUID(),
+        tokenVerifier(randomBytes(32).toString("base64url")),
+        now,
+        expiresAt,
+        revokedAt,
+        recordId,
+        collection.name,
+        Number(collection.isSystem),
+        target.revision,
+        ...rule.bindings,
+      ),
+    db
+      .prepare(
+        `SELECT ${currentSchemaRevisionSql} AS revision, (${rule.sql}) AS authorized`,
+      )
+      .bind(...rule.bindings),
+  ]);
+  const [created] = insert.results as SessionRecord[];
+  if (created) return { status: "created", record: created };
+  const [current] = state.results as {
+    revision: string;
+    authorized: number;
+  }[];
+  if (!current) throw new Error("Session create state is unavailable");
+  if (current.revision !== target.revision) return { status: "conflict" };
+  if (!current.authorized) return { status: "unauthorized" };
+  return {
+    status: "invalid",
+    issues: [
+      {
+        field: "record_id",
+        code: "invalid_reference",
+        message: "Record ID must identify an account in the named collection.",
+      },
+    ],
+  };
 }
 
 type LogoutResult = "revoked" | "unauthorized" | "collection_not_found";

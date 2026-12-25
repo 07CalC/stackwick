@@ -4,6 +4,7 @@ import {
 } from "../auth/account-input";
 import { createAuthAccount, updateAuthAccount } from "../auth/accounts";
 import type { RequestSession } from "../auth/request-session";
+import { createSessionRecord } from "../auth/sessions";
 import {
   liveAdminPredicate,
   resolveRecordPolicy,
@@ -83,7 +84,9 @@ export async function createCollectionRecord(
   };
 
   let result: CreateRecordResult;
-  if (target.kind === "auth") {
+  if (target.name === "__sessions") {
+    result = await createSessionRecord(request.db, target, body, rule);
+  } else if (target.kind === "auth") {
     const input = parseAccountCreateInput(
       body,
       target.catalogFields,
@@ -181,6 +184,23 @@ export async function updateCollectionRecord(
   if (!rule) return failure("unauthorized");
 
   let result: UpdateRecordResult;
+  if (
+    target.name === "__sessions" &&
+    typeof body === "object" &&
+    body !== null &&
+    (Object.hasOwn(body, "collection_name") || Object.hasOwn(body, "record_id"))
+  ) {
+    return failure("invalid_record", [
+      {
+        code: "field_not_writable",
+        message:
+          "collection_name and record_id can be set only when creating a session.",
+        field: Object.hasOwn(body, "collection_name")
+          ? "collection_name"
+          : "record_id",
+      },
+    ]);
+  }
   if (target.kind === "auth") {
     if (
       typeof body === "object" &&

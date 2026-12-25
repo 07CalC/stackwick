@@ -931,9 +931,30 @@ test("an admin can create a collection with one atomic schema save", async (t) =
         kind,
         isSystem,
       })),
-      [{ name: "__admins", kind: "auth", isSystem: true }],
+      [
+        { name: "__admins", kind: "auth", isSystem: true },
+        { name: "__sessions", kind: "base", isSystem: true },
+      ],
     );
-    const [adminSchema] = initialCatalog.collections;
+    const [adminSchema, sessionsSchema] = initialCatalog.collections;
+    assert.deepEqual(
+      sessionsSchema.fields.map(({ name }) => name),
+      [
+        "id",
+        "collection_name",
+        "record_id",
+        "token_verifier",
+        "created_at",
+        "expires_at",
+        "revoked_at",
+      ],
+    );
+    assert.equal(
+      sessionsSchema.fields.find(({ name }) => name === "token_verifier")
+        .hidden,
+      true,
+    );
+    assert.deepEqual(sessionsSchema.indexes, []);
     assert.deepEqual(
       adminSchema.fields.map(({ name }) => name),
       [
@@ -1003,7 +1024,7 @@ test("an admin can create a collection with one atomic schema save", async (t) =
     });
     assert.deepEqual(await (await get(path)).json(), {
       revision,
-      collections: [adminSchema, loaded],
+      collections: [adminSchema, sessionsSchema, loaded],
     });
     assert.equal((await post(path, collection, token)).status, 409);
     assert.equal(
@@ -3633,7 +3654,7 @@ test("upgrading an existing bootstrap installs the current catalog, sessions, an
   ]);
 });
 
-test("admins inspect and revoke live auth sessions without deleting accounts", async (t) => {
+test("admins manage sessions through the system collection", async (t) => {
   const persist = await mkdtemp(join(tmpdir(), "stackwick-sessions-"));
   t.after(() => rm(persist, { recursive: true, force: true }));
   await applyLocalMigrations(persist);
@@ -3657,6 +3678,18 @@ test("admins inspect and revoke live auth sessions without deleting accounts", a
   const login = await send("POST", "/__admins/auth-with-password", admin);
   assert.equal(login.status, 200);
   const { token } = await login.json();
+  const definition = await send("GET", "/__sessions", undefined, token);
+  assert.equal(definition.status, 200);
+  const collection = (await definition.json()).collection;
+  assert.equal(collection.isSystem, true);
+  assert.equal(collection.kind, "base");
+  for (const operation of ["list", "view", "create", "update", "delete"]) {
+    assert.equal(collection.rules[operation], "@auth.is_admin = true");
+  }
+  assert.equal(
+    collection.fields.find(({ name }) => name === "token_verifier").hidden,
+    true,
+  );
   const members = await send(
     "POST",
     "",
@@ -3676,127 +3709,82 @@ test("admins inspect and revoke live auth sessions without deleting accounts", a
   const created = await send("POST", "/members/records", account, token);
   assert.equal(created.status, 201);
   const member = await created.json();
-  const first = await send("POST", "/members/auth-with-password", account);
-  const second = await send("POST", "/members/auth-with-password", account);
-  assert.equal(first.status, 200);
-  assert.equal(second.status, 200);
-  const firstToken = (await first.json()).token;
-  const secondToken = (await second.json()).token;
+  const memberLogin = await send(
+    "POST",
+    "/members/auth-with-password",
+    account,
+  );
+  assert.equal(memberLogin.status, 200);
+  const memberToken = (await memberLogin.json()).token;
 
-  const sessions = await send(
-    "GET",
-    "/members/auth/sessions",
-    undefined,
-    token,
+  const listed = await send("GET", "/__sessions/records", undefined, token);
+  assert.equal(listed.status, 200);
+  const page = await listed.json();
+  const session = page.items.find(
+    (item) =>
+      item.collection_name === "members" && item.record_id === member.id,
   );
-  assert.equal(sessions.status, 200);
-  assert.equal(sessions.headers.get("Cache-Control"), "no-store");
-  const page = await sessions.json();
-  assert.equal(page.totalItems, 2);
-  assert.equal(page.items.length, 2);
-  await run("wrangler", [
-    "d1",
-    "execute",
-    "DB",
-    "--local",
-    "--persist-to",
-    persist,
-    "--command",
-    `INSERT INTO __sessions
-      (id, collection_name, record_id, token_verifier, created_at, expires_at, revoked_at)
-     VALUES
-      ('expired-session', 'members', '${member.id}', 'expired-verifier', 1, 1, NULL),
-      ('revoked-session', 'members', '${member.id}', 'revoked-verifier', 1, 4102444800, 1)`,
-  ]);
-  const visible = await send("GET", "/members/auth/sessions", undefined, token);
-  assert.deepEqual(
-    (await visible.json()).items.map(({ id }) => id).sort(),
-    page.items.map(({ id }) => id).sort(),
-  );
-  for (const item of page.items) {
-    assert.deepEqual(Object.keys(item).sort(), [
-      "createdAt",
-      "current",
-      "email",
-      "expiresAt",
-      "id",
-      "recordId",
-    ]);
-    assert.equal(item.email, account.email);
-    assert.equal(item.recordId, member.id);
-    assert.equal(item.current, false);
-    assert.equal(JSON.stringify(item).includes("verifier"), false);
-  }
+  assert.ok(session);
+  assert.equal(Object.hasOwn(session, "token_verifier"), false);
   assert.equal(
-    (await send("GET", "/members/auth/sessions", undefined, firstToken)).status,
+    (await send("GET", "/__sessions/records", undefined, memberToken)).status,
     401,
   );
   assert.equal(
-    (await send("GET", "/members/auth/sessions?page=0", undefined, token))
-      .status,
-    400,
-  );
-  const notes = await send(
-    "POST",
-    "",
-    {
-      id: "create-notes",
-      parentRevision: "create-members",
-      name: "notes",
-      kind: "base",
-    },
-    token,
-  );
-  assert.equal(notes.status, 201);
-  assert.equal(
-    (await send("GET", "/notes/auth/sessions", undefined, token)).status,
+    (await send("GET", "/members/auth/sessions", undefined, token)).status,
     404,
   );
 
-  const [target, kept] = page.items;
+  const moved = await send(
+    "PATCH",
+    `/__sessions/records/${session.id}`,
+    { collection_name: "__admins" },
+    token,
+  );
+  assert.equal(moved.status, 400);
+  assert.equal(
+    (await assertError(moved, "invalid_record")).details[0].code,
+    "field_not_writable",
+  );
+  const forged = await send(
+    "POST",
+    "/__sessions/records",
+    {
+      collection_name: "members",
+      record_id: member.id,
+      token_verifier: "forged",
+    },
+    token,
+  );
+  assert.equal(forged.status, 400);
+  const revokedAt = Math.floor(Date.now() / 1000);
   const revoked = await send(
-    "DELETE",
-    `/members/auth/sessions/${target.id}`,
-    undefined,
+    "PATCH",
+    `/__sessions/records/${session.id}`,
+    { revoked_at: revokedAt },
     token,
   );
   assert.equal(revoked.status, 200);
-  assert.deepEqual(await revoked.envelope(), { data: null, error: null });
-  const tokenStatuses = [
-    (await send("GET", "/members/auth/me", undefined, firstToken)).status,
-    (await send("GET", "/members/auth/me", undefined, secondToken)).status,
-  ].sort();
-  assert.deepEqual(tokenStatuses, [200, 401]);
+  assert.equal((await revoked.json()).revoked_at, revokedAt);
+  assert.equal(
+    (await send("GET", "/members/auth/me", undefined, memberToken)).status,
+    401,
+  );
   assert.equal(
     (await send("GET", `/members/records/${member.id}`, undefined, token))
       .status,
     200,
   );
-  const remaining = await send(
-    "GET",
-    "/members/auth/sessions",
-    undefined,
-    token,
-  );
-  assert.deepEqual(
-    (await remaining.json()).items.map(({ id }) => id),
-    [kept.id],
-  );
-  const missing = await send(
+  const removed = await send(
     "DELETE",
-    `/members/auth/sessions/${target.id}`,
+    `/__sessions/records/${session.id}`,
     undefined,
     token,
   );
-  assert.equal(missing.status, 404);
-  await assertError(missing, "session_not_found");
-
-  const adminSessions = await send(
-    "GET",
-    "/__admins/auth/sessions",
-    undefined,
-    token,
+  assert.equal(removed.status, 200);
+  assert.equal(
+    (await send("GET", `/__sessions/records/${session.id}`, undefined, token))
+      .status,
+    404,
   );
-  assert.equal(adminSessions.status, 200);
-  assert.equal((await adminSessions.json()).items[0].current, true);
 });

@@ -13,6 +13,10 @@ import {
 } from "../schema/collection-definition";
 import { currentSchemaRevisionSql } from "../schema/revision";
 
+function isSessionSecret(collection: string, field: string) {
+  return collection === "__sessions" && field === "token_verifier";
+}
+
 export interface CatalogCollection {
   name: string;
   kind: "base" | "auth";
@@ -127,7 +131,13 @@ export async function readRecordCollectionWithRule(
     isSystem,
     fields: catalogFields.filter(
       ({ name, generated }) =>
-        name !== "id" && !generated && !isPrivateAuthField(row.kind, name),
+        name !== "id" &&
+        !generated &&
+        !isPrivateAuthField(row.kind, name) &&
+        !isSessionSecret(row.name, name) &&
+        (row.name !== "__sessions" ||
+          name === "expires_at" ||
+          name === "revoked_at"),
     ),
     catalogFields,
     revision: row.revision,

@@ -37,6 +37,18 @@ export async function bootstrapIsReady(
             )
         )
         AND EXISTS (
+          SELECT 1 FROM __collections
+          WHERE name = '__sessions' AND kind = 'base' AND is_system = 1
+            AND list_rule IS NOT NULL AND view_rule IS NOT NULL
+            AND create_rule IS NOT NULL AND update_rule IS NOT NULL
+            AND delete_rule IS NOT NULL
+            AND EXISTS (
+              SELECT 1 FROM json_each(__collections.fields)
+              WHERE json_extract(value, '$.name') = 'token_verifier'
+                AND json_type(value, '$.hidden') = 'true'
+            )
+        )
+        AND EXISTS (
           SELECT 1 FROM pragma_table_info('__admins')
           WHERE name = 'name' AND type = 'TEXT'
         )

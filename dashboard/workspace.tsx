@@ -19,7 +19,6 @@ import {
 import { CollectionSettings } from "./collection-settings";
 import { Records } from "./records";
 import { SchemaSnapshots } from "./schema-snapshots";
-import { Sessions } from "./sessions";
 
 export function SessionWorkspace({
   session,
@@ -71,9 +70,6 @@ function Workspace({ token, onExit }: { token: string; onExit: () => void }) {
     revision: string;
   } | null>(null);
   const [snapshotRevision, setSnapshotRevision] = useState<string | null>(null);
-  const [sessionCollection, setSessionCollection] = useState<string | null>(
-    null,
-  );
   const client = useQueryClient();
   const catalog = useQuery({
     queryKey: ["collections"],
@@ -233,11 +229,6 @@ function Workspace({ token, onExit }: { token: string; onExit: () => void }) {
                     revision: catalog.data.revision,
                   });
               }}
-              onSessions={
-                current.kind === "auth"
-                  ? () => setSessionCollection(current.name)
-                  : undefined
-              }
             />
           )}
         </main>
@@ -274,16 +265,6 @@ function Workspace({ token, onExit }: { token: string; onExit: () => void }) {
           }}
         />
       )}
-      {sessionCollection &&
-        current?.name === sessionCollection &&
-        current.kind === "auth" && (
-          <Sessions
-            collection={current}
-            token={token}
-            onClose={() => setSessionCollection(null)}
-            onCurrentRevoked={onExit}
-          />
-        )}
       {snapshotRevision !== null && (
         <SchemaSnapshots
           token={token}

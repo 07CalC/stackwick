@@ -55,7 +55,7 @@ Inside `exists`, qualify lookup fields with the collection name. That name is in
 
 `exists` emits a correlated SQL `EXISTS` when the predicate references the outer row. It reads data directly without applying the looked-up collection's API rules. Since a grant can reveal that a matching row exists, `exists` permits only visible fields in application collections. Index fields used together in lookup predicates, such as `(project_id, user_id)` in this example.
 
-`empty(collection)` compiles to `NOT EXISTS` and is true when the named collection has zero rows, regardless of its API rules. It works in any operation and can check the target collection or another registered collection, including `__admins`. Internal tables such as `__collections`, `__migrations`, and `__sessions` are not collections. Neither `exists` nor `empty` can appear inside an `exists` predicate in v1.
+`empty(collection)` compiles to `NOT EXISTS` and is true when the named collection has zero rows, regardless of its API rules. It works in any operation and can check the target collection or another registered collection, including `__admins` and `__sessions`. Internal tables such as `__collections` and `__migrations` are not collections. Neither `exists` nor `empty` can appear inside an `exists` predicate in v1.
 
 ## System admin policy
 

@@ -25,7 +25,7 @@ Record listing and lookup use one read path for all collection kinds. The catalo
 
 A single-record relation stores a target record ID. The Worker evaluates the target's view policy with the source write. D1 foreign keys prevent dangling links and apply `RESTRICT`, `SET NULL`, or `CASCADE` on deletion. The Worker authorizes the requested delete; D1 applies any resulting changes to referencing records within the same statement. The schema compiler creates those constraints through the normal revision-checked schema apply.
 
-Password login (`auth-with-password`), `me`, and logout use the same auth collection lookup for every account. The catalog identifies the auth table and its visible fields. The session stays scoped to that table and account. Operator authorization checks for a live session in the reserved system collection. Superusers inspect and revoke live sessions through typed auth routes; those routes do not expose session secrets or delete the account.
+Password login (`auth-with-password`), `me`, and logout use the same auth collection lookup for every account. The catalog identifies the auth table and its visible fields. The session stays scoped to that table and account. Operator authorization checks for a live session in the reserved system collection. `__sessions` is a system collection addressed through the same record API; the auth module still issues verifier material and never exposes it through that API.
 
 ## Local and hosted boundaries
 

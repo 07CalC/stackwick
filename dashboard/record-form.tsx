@@ -11,12 +11,21 @@ import {
 
 type Draft = Partial<Record<string, string | null>>;
 
-function editableFields(collection: Collection) {
+function editableFields(collection: Collection, creating: boolean) {
+  // Session principals are set at creation, and the verifier and creation
+  // time are server-managed on both create and update.
+  const session = collection.name === "__sessions";
+  const fixedSessionFields = session
+    ? new Set(["collection_name", "record_id"])
+    : null;
   return collection.fields.filter(
     ({ name, generated }) =>
       name !== "id" &&
       !generated &&
-      !(collection.kind === "auth" && name === "password_verifier"),
+      !(collection.kind === "auth" && name === "password_verifier") &&
+      name !== "token_verifier" &&
+      !(session && name === "created_at") &&
+      (creating || !fixedSessionFields?.has(name)),
   );
 }
 
@@ -53,7 +62,7 @@ export function RecordForm({
 }) {
   const [draft, setDraft] = useState<Draft>({});
   const [numberErrors, setNumberErrors] = useState<string[]>([]);
-  const fields = editableFields(collection);
+  const fields = editableFields(collection, !record);
   const fieldNames = new Set(fields.map(({ name }) => name));
   const drafted = (name: string) =>
     Object.hasOwn(draft, name) ? draft[name] : undefined;
