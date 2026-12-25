@@ -4,9 +4,12 @@ import {
   ApiError,
   type Collection,
   type CollectionApply,
+  type CollectionRules,
   collectionsPath,
   request,
+  ruleOperations,
 } from "./api";
+import { CollectionRulesEditor } from "./collection-rules";
 import {
   type FieldDraft,
   fieldDraft,
@@ -47,6 +50,8 @@ export function CollectionSettings({
   );
   const [inputIssues, setInputIssues] = useState<SchemaIssue[]>([]);
   const [confirmed, setConfirmed] = useState(false);
+  const [showRules, setShowRules] = useState(false);
+  const [rules, setRules] = useState<CollectionRules>(collection?.rules ?? {});
   const removed =
     collection?.fields.filter(
       (field) =>
@@ -74,6 +79,13 @@ export function CollectionSettings({
       onApplied(result);
       dialog.current?.close();
     },
+    onError(error) {
+      if (!(error instanceof ApiError)) return;
+      const first = error.failure?.details?.[0]?.field;
+      if (first?.startsWith("rules.")) setShowRules(true);
+      if (first?.startsWith("fields.") || first?.startsWith("indexes."))
+        setShowRules(false);
+    },
   });
   const failure =
     save.error instanceof ApiError ? save.error.failure : undefined;
@@ -81,6 +93,7 @@ export function CollectionSettings({
     failure?.message.map((message, index) => ({
       message,
       field: failure.details?.[index]?.field,
+      offset: failure.details?.[index]?.offset,
     })) ?? (save.error ? [{ message: save.error.message }] : []);
   const issues = [...inputIssues, ...serverIssues];
   const issuesAt = (path: string) =>
@@ -88,7 +101,10 @@ export function CollectionSettings({
       ({ field }) => field === path || field?.startsWith(`${path}.`),
     );
   const summary = issues.filter(
-    ({ field }) => !field || !/^(?:fields|indexes)\.\d+(?:\.|$)/.test(field),
+    ({ field }) =>
+      !field ||
+      (!/^(?:fields|indexes)\.\d+(?:\.|$)/.test(field) &&
+        !field.startsWith("rules.")),
   );
 
   useEffect(() => {
@@ -158,7 +174,19 @@ export function CollectionSettings({
       ),
     }));
     setInputIssues(invalid);
-    if (invalid.length) return;
+    if (invalid.length) {
+      setShowRules(false);
+      return;
+    }
+    const ruleChanges = Object.fromEntries(
+      ruleOperations.flatMap((operation) => {
+        const changed = rules[operation];
+        const source = changed?.trim() ? changed : null;
+        return (collection?.rules?.[operation] ?? null) === source
+          ? []
+          : [[operation, source]];
+      }),
+    );
     save.mutate({
       id: crypto.randomUUID(),
       parentRevision: revision,
@@ -169,6 +197,7 @@ export function CollectionSettings({
         fields: indexFields(index),
         unique: index.unique,
       })),
+      ...(Object.keys(ruleChanges).length > 0 && { rules: ruleChanges }),
     });
   }
 
@@ -197,51 +226,78 @@ export function CollectionSettings({
           Close
         </button>
       </header>
+      {collection && (
+        <nav
+          className="settings-sections"
+          aria-label="Collection settings sections"
+        >
+          <button
+            type="button"
+            aria-pressed={!showRules}
+            onClick={() => setShowRules(false)}
+          >
+            Fields
+          </button>
+          <button
+            type="button"
+            aria-pressed={showRules}
+            onClick={() => setShowRules(true)}
+          >
+            API rules
+          </button>
+        </nav>
+      )}
       {readOnly ? (
         <div className="schema-readonly">
           <p>System collection settings are read-only.</p>
-          <h3>Fields</h3>
-          <table aria-label="Fields">
-            <thead>
-              <tr>
-                <th scope="col">Name</th>
-                <th scope="col">Type</th>
-                <th scope="col">Attributes</th>
-              </tr>
-            </thead>
-            <tbody>
-              {fields.map(({ field }) => (
-                <tr key={field.name}>
-                  <td>
-                    <code>{field.name}</code>
-                  </td>
-                  <td>{field.type}</td>
-                  <td>
-                    {[
-                      field.required ? "Required" : "Nullable",
-                      field.hidden && "Hidden",
-                      field.generated,
-                      field.checks && JSON.stringify(field.checks),
-                    ]
-                      .filter(Boolean)
-                      .join(" · ")}
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-          <h3>Indexes</h3>
-          {indexes.length ? (
-            <ul>
-              {indexes.map((index) => (
-                <li key={index.key}>
-                  <code>{index.name}</code> ({index.fieldsText})
-                  {index.unique ? " · Unique" : ""}
-                </li>
-              ))}
-            </ul>
+          {showRules ? (
+            <CollectionRulesEditor rules={rules} issues={[]} />
           ) : (
-            <p>No managed indexes.</p>
+            <>
+              <h3>Fields</h3>
+              <table aria-label="Fields">
+                <thead>
+                  <tr>
+                    <th scope="col">Name</th>
+                    <th scope="col">Type</th>
+                    <th scope="col">Attributes</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {fields.map(({ field }) => (
+                    <tr key={field.name}>
+                      <td>
+                        <code>{field.name}</code>
+                      </td>
+                      <td>{field.type}</td>
+                      <td>
+                        {[
+                          field.required ? "Required" : "Nullable",
+                          field.hidden && "Hidden",
+                          field.generated,
+                          field.checks && JSON.stringify(field.checks),
+                        ]
+                          .filter(Boolean)
+                          .join(" · ")}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+              <h3>Indexes</h3>
+              {indexes.length ? (
+                <ul>
+                  {indexes.map((index) => (
+                    <li key={index.key}>
+                      <code>{index.name}</code> ({index.fieldsText})
+                      {index.unique ? " · Unique" : ""}
+                    </li>
+                  ))}
+                </ul>
+              ) : (
+                <p>No managed indexes.</p>
+              )}
+            </>
           )}
         </div>
       ) : (
@@ -255,90 +311,106 @@ export function CollectionSettings({
                 again.
               </p>
             )}
-            <div className="schema-grid">
-              <label>
-                Collection name{" "}
-                <input
-                  required
-                  value={name}
-                  readOnly={Boolean(collection)}
-                  onChange={(event) => {
+            {showRules && (
+              <CollectionRulesEditor
+                rules={rules}
+                issues={issues}
+                onChange={(operation, source) => {
+                  resetIssues();
+                  setRules((previous) => ({
+                    ...previous,
+                    [operation]: source,
+                  }));
+                }}
+              />
+            )}
+            <div className="schema-tab-panel" hidden={showRules}>
+              <div className="schema-grid">
+                <label>
+                  Collection name{" "}
+                  <input
+                    required
+                    value={name}
+                    readOnly={Boolean(collection)}
+                    onChange={(event) => {
+                      resetIssues();
+                      setName(event.target.value);
+                    }}
+                  />
+                </label>
+                <label>
+                  Collection kind{" "}
+                  <select
+                    aria-label="Collection kind"
+                    value={kind}
+                    disabled={Boolean(collection)}
+                    onChange={(event) => {
+                      resetIssues();
+                      setKind(event.target.value as Collection["kind"]);
+                    }}
+                  >
+                    <option value="base">Base</option>
+                    <option value="auth">Auth</option>
+                  </select>
+                </label>
+              </div>
+              <section className="schema-group" aria-label="Fields">
+                <h3>Fields</h3>
+                {!collection && (
+                  <p className="muted">
+                    The server adds managed fields when you create the
+                    collection.
+                  </p>
+                )}
+                {fields.map((row, index) => (
+                  <SchemaField
+                    key={row.key}
+                    row={row}
+                    kind={kind}
+                    targets={availableTargets}
+                    creating={!collection}
+                    issues={issuesAt(`fields.${index}`)}
+                    onChange={setField}
+                    onRemove={() => removeField(row)}
+                  />
+                ))}
+                <button
+                  type="button"
+                  onClick={() => {
                     resetIssues();
-                    setName(event.target.value);
-                  }}
-                />
-              </label>
-              <label>
-                Collection kind{" "}
-                <select
-                  aria-label="Collection kind"
-                  value={kind}
-                  disabled={Boolean(collection)}
-                  onChange={(event) => {
-                    resetIssues();
-                    setKind(event.target.value as Collection["kind"]);
+                    setFields((previous) => [...previous, fieldDraft()]);
                   }}
                 >
-                  <option value="base">Base</option>
-                  <option value="auth">Auth</option>
-                </select>
-              </label>
-            </div>
-            <section className="schema-group" aria-label="Fields">
-              <h3>Fields</h3>
-              {!collection && (
-                <p className="muted">
-                  The server adds managed fields when you create the collection.
-                </p>
-              )}
-              {fields.map((row, index) => (
-                <SchemaField
-                  key={row.key}
-                  row={row}
-                  kind={kind}
-                  targets={availableTargets}
-                  creating={!collection}
-                  issues={issuesAt(`fields.${index}`)}
-                  onChange={setField}
-                  onRemove={() => removeField(row)}
-                />
-              ))}
-              <button
-                type="button"
-                onClick={() => {
-                  resetIssues();
-                  setFields((previous) => [...previous, fieldDraft()]);
-                }}
-              >
-                New field
-              </button>
-            </section>
-            <section className="schema-group" aria-label="Indexes">
-              <h3>Indexes</h3>
-              {indexes.map((row, index) => (
-                <SchemaIndex
-                  key={row.key}
-                  row={row}
-                  issues={issuesAt(`indexes.${index}`)}
-                  onChange={setIndex}
-                  onRemove={() => {
+                  New field
+                </button>
+              </section>
+              <section className="schema-group" aria-label="Indexes">
+                <h3>Indexes</h3>
+                {indexes.map((row, index) => (
+                  <SchemaIndex
+                    key={row.key}
+                    row={row}
+                    issues={issuesAt(`indexes.${index}`)}
+                    onChange={setIndex}
+                    onRemove={() => {
+                      resetIssues();
+                      setIndexes((previous) =>
+                        previous.filter(({ key }) => key !== row.key),
+                      );
+                    }}
+                  />
+                ))}
+                <button
+                  type="button"
+                  onClick={() => {
                     resetIssues();
-                    setIndexes((previous) =>
-                      previous.filter(({ key }) => key !== row.key),
-                    );
+                    setIndexes((previous) => [...previous, indexDraft()]);
                   }}
-                />
-              ))}
-              <button
-                type="button"
-                onClick={() => {
-                  resetIssues();
-                  setIndexes((previous) => [...previous, indexDraft()]);
-                }}
-              >
-                New index
-              </button>
-            </section>
+                >
+                  New index
+                </button>
+              </section>
+            </div>
             {removed.length > 0 && (
               <div className="schema-warning">
                 <p>

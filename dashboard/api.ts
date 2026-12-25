@@ -1,7 +1,7 @@
 interface ApiFailure {
   code: string;
   message: string[];
-  details?: { field?: string }[];
+  details?: { field?: string; offset?: number }[];
 }
 
 export class ApiError extends Error {
@@ -18,8 +18,19 @@ export interface Collection {
   kind: "base" | "auth";
   fields: CollectionField[];
   indexes: CollectionIndex[];
+  rules?: CollectionRules;
   isSystem: boolean;
 }
+
+export const ruleOperations = [
+  "list",
+  "view",
+  "create",
+  "update",
+  "delete",
+] as const;
+export type RuleOperation = (typeof ruleOperations)[number];
+export type CollectionRules = Partial<Record<RuleOperation, string>>;
 
 export interface CollectionIndex {
   name: string;

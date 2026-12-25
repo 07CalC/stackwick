@@ -510,6 +510,23 @@ td .id-button {
 .schema-row-body .danger-outline {
   color: #962a3b;
 }
+.settings-sections {
+  display: flex;
+  gap: 0.4rem;
+  padding: 0.65rem 1.25rem;
+  border-bottom: 1px solid var(--border);
+}
+.settings-sections button[aria-pressed="true"] {
+  background: var(--selection);
+  color: var(--accent);
+}
+.schema-tab-panel:not([hidden]) {
+  display: grid;
+  gap: 1rem;
+}
+.record-input .rule-source {
+  font-family: ui-monospace, monospace;
+}
 @media (max-width: 32rem) {
   .schema-grid {
     grid-template-columns: minmax(0, 1fr);

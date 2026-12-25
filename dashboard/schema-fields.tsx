@@ -3,6 +3,7 @@ import type { Collection, CollectionField, CollectionIndex } from "./api";
 export interface SchemaIssue {
   field?: string;
   message: string;
+  offset?: number;
 }
 
 export interface FieldDraft {
